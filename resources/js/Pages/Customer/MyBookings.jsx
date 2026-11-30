@@ -556,26 +556,44 @@ export default function MyBookings({
                                                     })}
                                                 </div>
                                             ) : b.lead_technician_name || b.assistant_technician_name ? (
-                                                <div className="space-y-1">
-                                                    {b.lead_technician_name && (
-                                                        <div className="flex items-center gap-1.5 text-blue-800 font-semibold">
-                                                            <svg className="w-3.5 h-3.5 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                            </svg>
-                                                            <span>{b.lead_technician_name}</span>
-                                                            <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.2 rounded">Lead</span>
+                                                (() => {
+                                                    const extraTechs = Array.isArray(b.additional_technicians)
+                                                        ? b.additional_technicians
+                                                        : [];
+                                                    return (
+                                                        <div className="space-y-1">
+                                                            {b.lead_technician_name && (
+                                                                <div className="flex items-center gap-1.5 text-blue-800 font-semibold">
+                                                                    <svg className="w-3.5 h-3.5 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                                    </svg>
+                                                                    <span>{b.lead_technician_name}</span>
+                                                                    <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.2 rounded">Lead</span>
+                                                                </div>
+                                                            )}
+                                                            {b.assistant_technician_name && (
+                                                                <div className="flex items-center gap-1.5 text-emerald-800 font-semibold">
+                                                                    <svg className="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                                    </svg>
+                                                                    <span>{b.assistant_technician_name}</span>
+                                                                    <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.2 rounded">Assistant</span>
+                                                                </div>
+                                                            )}
+                                                            {extraTechs.map((t, idx) => (
+                                                                <div key={t.user_id || `${t.full_name}-${idx}`} className="flex items-center gap-1.5 text-slate-700 font-semibold">
+                                                                    <svg className="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                                    </svg>
+                                                                    <span>{t.full_name}</span>
+                                                                    <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded">
+                                                                        {t.team_name || "Technician"}
+                                                                    </span>
+                                                                </div>
+                                                            ))}
                                                         </div>
-                                                    )}
-                                                    {b.assistant_technician_name && (
-                                                        <div className="flex items-center gap-1.5 text-emerald-800 font-semibold">
-                                                            <svg className="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                            </svg>
-                                                            <span>{b.assistant_technician_name}</span>
-                                                            <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.2 rounded">Assistant</span>
-                                                        </div>
-                                                    )}
-                                                </div>
+                                                    );
+                                                })()
                                             ) : b.assigned_team_name ? (
                                                 <span className="text-blue-700 font-bold flex items-center gap-1.5">
                                                     <svg className="w-3.5 h-3.5 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -941,52 +959,76 @@ export default function MyBookings({
                         )}
 
                         {/* Assigned Service Team */}
-                        {(viewDetailsBooking.lead_technician_name || viewDetailsBooking.assistant_technician_name) && (
-                            <div className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4">
-                                <div className="flex items-center justify-between mb-2.5">
-                                    <span className="text-[11px] font-bold text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
-                                        <svg className="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                                        </svg>
-                                        <span>Assigned Technician Team</span>
-                                    </span>
-                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full flex items-center gap-1">
-                                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" />
-                                        </svg>
-                                        <span>2 Technicians Assigned</span>
-                                    </span>
+                        {(viewDetailsBooking.lead_technician_name || viewDetailsBooking.assistant_technician_name) && (() => {
+                            const extraTechs = Array.isArray(viewDetailsBooking.additional_technicians)
+                                ? viewDetailsBooking.additional_technicians
+                                : [];
+                            const totalAssignedCount =
+                                (viewDetailsBooking.lead_technician_name ? 1 : 0) +
+                                (viewDetailsBooking.assistant_technician_name ? 1 : 0) +
+                                extraTechs.length;
+                            return (
+                                <div className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4">
+                                    <div className="flex items-center justify-between mb-2.5">
+                                        <span className="text-[11px] font-bold text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
+                                            <svg className="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                                            </svg>
+                                            <span>Assigned Technician Team</span>
+                                        </span>
+                                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" />
+                                            </svg>
+                                            <span>{totalAssignedCount} Technician{totalAssignedCount === 1 ? "" : "s"} Assigned</span>
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                        {viewDetailsBooking.lead_technician_name && (
+                                            <div className="bg-white p-2.5 rounded-xl border border-blue-100 flex items-center gap-2.5 shadow-xs">
+                                                <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0 text-blue-600">
+                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                    </svg>
+                                                </div>
+                                                <div>
+                                                    <div className="font-bold text-gray-900">{viewDetailsBooking.lead_technician_name}</div>
+                                                    <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">Lead Technician</span>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {viewDetailsBooking.assistant_technician_name && (
+                                            <div className="bg-white p-2.5 rounded-xl border border-emerald-100 flex items-center gap-2.5 shadow-xs">
+                                                <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 text-emerald-600">
+                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                    </svg>
+                                                </div>
+                                                <div>
+                                                    <div className="font-bold text-gray-900">{viewDetailsBooking.assistant_technician_name}</div>
+                                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">Assistant Technician</span>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {extraTechs.map((t, idx) => (
+                                            <div key={t.user_id || `${t.full_name}-${idx}`} className="bg-white p-2.5 rounded-xl border border-slate-200 flex items-center gap-2.5 shadow-xs">
+                                                <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0 text-slate-600">
+                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                    </svg>
+                                                </div>
+                                                <div>
+                                                    <div className="font-bold text-gray-900">{t.full_name}</div>
+                                                    <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                                                        {t.team_name || "Additional Technician"}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                                    {viewDetailsBooking.lead_technician_name && (
-                                        <div className="bg-white p-2.5 rounded-xl border border-blue-100 flex items-center gap-2.5 shadow-xs">
-                                            <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0 text-blue-600">
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                </svg>
-                                            </div>
-                                            <div>
-                                                <div className="font-bold text-gray-900">{viewDetailsBooking.lead_technician_name}</div>
-                                                <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">Lead Technician</span>
-                                            </div>
-                                        </div>
-                                    )}
-                                    {viewDetailsBooking.assistant_technician_name && (
-                                        <div className="bg-white p-2.5 rounded-xl border border-emerald-100 flex items-center gap-2.5 shadow-xs">
-                                            <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 text-emerald-600">
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                </svg>
-                                            </div>
-                                            <div>
-                                                <div className="font-bold text-gray-900">{viewDetailsBooking.assistant_technician_name}</div>
-                                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">Assistant Technician</span>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        )}
+                            );
+                        })()}
 
                         {/* SECTION: OFFICIAL QUOTATION WORKFLOW */}
                         <div className="border border-blue-200 bg-blue-50/30 rounded-2xl p-5 space-y-4">

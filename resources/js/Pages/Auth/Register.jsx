@@ -16,6 +16,7 @@ import {
   Upload,
   X,
   CheckCircle2,
+  Info,
 } from "lucide-react";
 import logo from "../../../imports/cooling_tower_airconditioning_services_logo-1.jpg";
 import GeospatialAddressAutocomplete from "../../Components/GeospatialAddressAutocomplete";
@@ -431,6 +432,20 @@ export default function Register({ onToggleView }) {
                       />
                     </div>
                     <InputError message={errors.tin} className="text-xs font-medium" />
+                    <p className="flex items-start gap-1.5 text-[11px] leading-snug text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-lg px-2.5 py-2">
+                      <Info className="size-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Reminder:</strong> If a business TIN is not applicable, you will be considered an individual customer. Please register as an{' '}
+                        <button
+                          type="button"
+                          onClick={() => handleAccountTypeSwitch('individual')}
+                          className="font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                        >
+                          Individual Customer
+                        </button>{' '}
+                        instead.
+                      </span>
+                    </p>
                   </div>
                 </div>
 

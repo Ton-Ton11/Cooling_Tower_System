@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../../Components/Modal";
 import {
     ShieldCheck,
@@ -46,7 +46,15 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
     const [searchQuery, setSearchQuery] = useState("");
     const [scopeTab, setScopeTab] = useState("all"); // "all" | "personal" (for Head Technician)
     const [certPage, setCertPage] = useState(1);
-    const CERTS_PER_PAGE = 16; // 4 columns x 4 rows table grid
+    const gridContainerRef = useRef(null);
+    const MIN_CARD_WIDTH = 280;
+    const GRID_GAP = 14;
+    const [gridCols, setGridCols] = useState(() => {
+        if (typeof window === "undefined") return 4;
+        const approxInner = Math.max(0, window.innerWidth - 340);
+        return Math.max(1, Math.floor((approxInner + GRID_GAP) / (MIN_CARD_WIDTH + GRID_GAP)));
+    });
+    const certsPerPage = gridCols * gridCols; // Responsive NxN grid: 1x1, 2x2, 3x3, 4x4, 5x5...
 
     // Technician submission state
     const [submittingCertObj, setSubmittingCertObj] = useState(null);
@@ -489,17 +497,41 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
         setCertPage(1);
     }, [filterStatus, searchQuery, scopeTab]);
 
-    const totalCertPages = Math.max(1, Math.ceil(filteredCertificates.length / CERTS_PER_PAGE));
+    useEffect(() => {
+        const el = gridContainerRef.current;
+        if (!el) return;
+
+        const updateGridCols = () => {
+            const style = window.getComputedStyle(el);
+            const padX = parseFloat(style.paddingLeft || "0") + parseFloat(style.paddingRight || "0");
+            const innerWidth = Math.max(0, el.clientWidth - padX);
+            const cols = Math.max(1, Math.floor((innerWidth + GRID_GAP) / (MIN_CARD_WIDTH + GRID_GAP)));
+            setGridCols((prev) => (prev === cols ? prev : cols));
+        };
+
+        updateGridCols();
+
+        if (typeof ResizeObserver !== "undefined") {
+            const observer = new ResizeObserver(updateGridCols);
+            observer.observe(el);
+            return () => observer.disconnect();
+        }
+
+        window.addEventListener("resize", updateGridCols);
+        return () => window.removeEventListener("resize", updateGridCols);
+    }, []);
+
+    const totalCertPages = Math.max(1, Math.ceil(filteredCertificates.length / certsPerPage));
     const safeCertPage = Math.min(certPage, totalCertPages);
     const paginatedCertificates = useMemo(() => {
-        const start = (safeCertPage - 1) * CERTS_PER_PAGE;
-        return filteredCertificates.slice(start, start + CERTS_PER_PAGE);
-    }, [filteredCertificates, safeCertPage, CERTS_PER_PAGE]);
+        const start = (safeCertPage - 1) * certsPerPage;
+        return filteredCertificates.slice(start, start + certsPerPage);
+    }, [filteredCertificates, safeCertPage, certsPerPage]);
 
     const summary = data.summary || {};
 
     return (
-        <div className="max-w-7xl mx-auto space-y-5">
+        <div className="w-full space-y-5">
             {/* ══════════════════════════════════════════════════════════════════
                 HEADER BANNER (POLISHED, MINIMAL LABELS)
             ══════════════════════════════════════════════════════════════════ */}
@@ -977,9 +1009,12 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
             </div>
 
             {/* ══════════════════════════════════════════════════════════════════
-                CERTIFICATES 4x4 TABLE GRID (MAINTAINS ALL DETAILS & ACTIONS)
+                CERTIFICATES RESPONSIVE NxN TABLE GRID (MAINTAINS ALL DETAILS & ACTIONS)
             ══════════════════════════════════════════════════════════════════ */}
-            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-4">
+            <div
+                ref={gridContainerRef}
+                className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-4"
+            >
                 {loading ? (
                     <div className="py-12 text-center text-xs text-slate-400">
                         Loading certificates...
@@ -994,8 +1029,8 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                             <span>
                                 Showing{" "}
                                 <strong className="text-[#10213F]">
-                                    {(safeCertPage - 1) * CERTS_PER_PAGE + 1}–
-                                    {Math.min(safeCertPage * CERTS_PER_PAGE, filteredCertificates.length)}
+                                    {(safeCertPage - 1) * certsPerPage + 1}–
+                                    {Math.min(safeCertPage * certsPerPage, filteredCertificates.length)}
                                 </strong>{" "}
                                 of <strong className="text-[#10213F]">{filteredCertificates.length}</strong> certificates
                             </span>
@@ -1006,7 +1041,10 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                             )}
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 items-stretch">
+                        <div
+                            className="grid gap-3.5 items-stretch"
+                            style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}
+                        >
                             {paginatedCertificates.map((cert) => {
                                 const daysLeft = Number(cert.days_until_expiry ?? 99);
                                 const isSubmitted = cert.status === "Renewal Submitted";
@@ -1040,7 +1078,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                     <div
                                         key={cert.certification_id}
                                         className={`p-4 rounded-xl border transition hover:shadow-xs flex flex-col justify-between gap-3 ${
-                                            isExpanded ? "md:col-span-2 xl:col-span-4" : ""
+                                            isExpanded ? "col-span-full" : ""
                                         } ${
                                             isSubmitted
                                                 ? "bg-[#EAF2FF]/50 border-[#C7DDFD]"

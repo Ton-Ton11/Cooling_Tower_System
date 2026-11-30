@@ -1882,35 +1882,108 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
 
                                     {/* Assigned Team & Checklist Status Row */}
                                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
-                                        {(job.lead_technician_name || job.assistant_technician_name) && (
-                                            <div
-                                                style={{
-                                                    background: "#F8FAFC",
-                                                    border: "1px solid #E2E8F0",
-                                                    borderRadius: 10,
-                                                    padding: "10px 12px",
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    gap: 10,
-                                                }}
-                                            >
-                                                <div style={{ width: 32, height: 32, borderRadius: 8, background: "#DBEAFE", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                                                    <UsersIcon size={15} color="#1D4ED8" />
-                                                </div>
-                                                <div style={{ fontSize: 12, color: "#1E2F5F" }}>
-                                                    <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#64748B" }}>
-                                                        Assigned Team
+                                        {(job.lead_technician_name || job.assistant_technician_name) && (() => {
+                                            const extraTechs = Array.isArray(job.additional_technicians)
+                                                ? job.additional_technicians
+                                                : [];
+                                            const roster = [
+                                                ...(job.lead_technician_name
+                                                    ? [
+                                                          {
+                                                              key: `lead-${job.lead_technician_id || "lead"}`,
+                                                              name: job.lead_technician_name,
+                                                              badge: "Lead",
+                                                              badgeBg: "#EFF6FF",
+                                                              badgeColor: "#1D4ED8",
+                                                              isYou: Number(job.lead_technician_id) === Number(currentUserId),
+                                                          },
+                                                      ]
+                                                    : []),
+                                                ...(job.assistant_technician_name
+                                                    ? [
+                                                          {
+                                                              key: `asst-${job.assistant_technician_id || "asst"}`,
+                                                              name: job.assistant_technician_name,
+                                                              badge: "Assistant",
+                                                              badgeBg: "#ECFDF5",
+                                                              badgeColor: "#047857",
+                                                              isYou: Number(job.assistant_technician_id) === Number(currentUserId),
+                                                          },
+                                                      ]
+                                                    : []),
+                                                ...extraTechs.map((t, idx) => ({
+                                                    key: `extra-${t.user_id || idx}`,
+                                                    name: t.full_name,
+                                                    badge: t.team_name || "Additional",
+                                                    badgeBg: "#F1F5F9",
+                                                    badgeColor: "#475569",
+                                                    isYou: Number(t.user_id) === Number(currentUserId),
+                                                })),
+                                            ];
+                                            return (
+                                                <div
+                                                    style={{
+                                                        background: "#F8FAFC",
+                                                        border: "1px solid #E2E8F0",
+                                                        borderRadius: 10,
+                                                        padding: "10px 12px",
+                                                        display: "flex",
+                                                        flexDirection: "column",
+                                                        gap: 8,
+                                                    }}
+                                                >
+                                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                                                            <div style={{ width: 24, height: 24, borderRadius: 6, background: "#DBEAFE", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                                                                <UsersIcon size={13} color="#1D4ED8" />
+                                                            </div>
+                                                            <span style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#64748B", letterSpacing: "0.03em" }}>
+                                                                Assigned Team
+                                                            </span>
+                                                        </div>
+                                                        <span style={{ fontSize: 10, fontWeight: 700, color: "#475569" }}>
+                                                            {roster.length} {roster.length === 1 ? "Technician" : "Technicians"}
+                                                        </span>
                                                     </div>
-                                                    <div style={{ fontWeight: 600, marginTop: 1 }}>
-                                                        {job.lead_technician_name}
-                                                        {job.lead_technician_id === currentUserId ? " (You)" : ""}
-                                                        {job.assistant_technician_name
-                                                            ? ` & ${job.assistant_technician_name}${job.assistant_technician_id === currentUserId ? " (You)" : ""}`
-                                                            : ""}
+                                                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                                        {roster.map((member) => (
+                                                            <div
+                                                                key={member.key}
+                                                                style={{
+                                                                    display: "inline-flex",
+                                                                    alignItems: "center",
+                                                                    gap: 6,
+                                                                    background: member.isYou ? "#EFF6FF" : "#FFFFFF",
+                                                                    border: `1px solid ${member.isYou ? "#BFDBFE" : "#E2E8F0"}`,
+                                                                    borderRadius: 8,
+                                                                    padding: "5px 9px",
+                                                                    fontSize: 12,
+                                                                    fontWeight: 600,
+                                                                    color: "#1E2F5F",
+                                                                }}
+                                                            >
+                                                                <span>
+                                                                    {member.name}
+                                                                    {member.isYou ? " (You)" : ""}
+                                                                </span>
+                                                                <span
+                                                                    style={{
+                                                                        fontSize: 9.5,
+                                                                        fontWeight: 700,
+                                                                        background: member.badgeBg,
+                                                                        color: member.badgeColor,
+                                                                        padding: "1px 6px",
+                                                                        borderRadius: 5,
+                                                                    }}
+                                                                >
+                                                                    {member.badge}
+                                                                </span>
+                                                            </div>
+                                                        ))}
                                                     </div>
                                                 </div>
-                                            </div>
-                                        )}
+                                            );
+                                        })()}
 
                                         {latestChecklist && (
                                             <div

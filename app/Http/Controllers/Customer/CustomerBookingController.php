@@ -591,6 +591,52 @@ class CustomerBookingController extends Controller
             }
             $mergedBookingReceipts = $bookingReceipts->unique('receipt_id')->sortBy('receipt_id')->values()->all();
 
+            $leadTechIdNum = (int) ($b->lead_technician_id ?? $b->assigned_tech_id ?? 0);
+            $assistantTechIdNum = (int) ($b->assistant_technician_id ?? 0);
+            $additionalTeams = is_array($details['additional_teams'] ?? null)
+                ? array_values($details['additional_teams'])
+                : [];
+            $additionalTechsRaw = is_array($details['additional_technicians'] ?? null)
+                ? array_values($details['additional_technicians'])
+                : [];
+            $extraTechnicians = [];
+            $seenExtraIds = array_filter([$leadTechIdNum, $assistantTechIdNum]);
+            foreach ($additionalTeams as $at) {
+                $tLabel = $at['team_name'] ?? null;
+                foreach (($at['members'] ?? []) as $mem) {
+                    $mId = (int) ($mem['user_id'] ?? 0);
+                    $mName = trim((string) ($mem['full_name'] ?? ''));
+                    if ($mName === '' || ($mId && in_array($mId, $seenExtraIds, true))) {
+                        continue;
+                    }
+                    if ($mId) {
+                        $seenExtraIds[] = $mId;
+                    }
+                    $extraTechnicians[] = [
+                        'user_id' => $mId ?: null,
+                        'full_name' => $mName,
+                        'role' => $tLabel ?: 'Technician',
+                        'team_name' => $tLabel,
+                    ];
+                }
+            }
+            foreach ($additionalTechsRaw as $et) {
+                $eId = (int) ($et['user_id'] ?? 0);
+                $eName = trim((string) ($et['full_name'] ?? ''));
+                if ($eName === '' || ($eId && in_array($eId, $seenExtraIds, true))) {
+                    continue;
+                }
+                if ($eId) {
+                    $seenExtraIds[] = $eId;
+                }
+                $extraTechnicians[] = [
+                    'user_id' => $eId ?: null,
+                    'full_name' => $eName,
+                    'role' => $et['role'] ?? 'Technician',
+                    'team_name' => null,
+                ];
+            }
+
             return [
                 'booking_id' => $b->booking_id,
                 'receipts' => $mergedBookingReceipts,
@@ -615,6 +661,11 @@ class CustomerBookingController extends Controller
                 'lead_technician_name' => $leadName,
                 'assistant_technician_id' => $b->assistant_technician_id,
                 'assistant_technician_name' => $assistantName,
+                'additional_teams' => $additionalTeams,
+                'additional_technicians' => $extraTechnicians,
+                'assigned_technicians' => is_array($details['assigned_technicians'] ?? null)
+                    ? array_values($details['assigned_technicians'])
+                    : [],
                 'assigned_team' => [
                     'lead' => $leadUser ? [
                         'user_id' => (int) $leadUser->user_id,
@@ -626,6 +677,7 @@ class CustomerBookingController extends Controller
                         'name' => $assistantName,
                         'role' => 'Assistant Technician',
                     ] : null,
+                    'additional' => $extraTechnicians,
                 ],
                 'assigned_tech_contact' => $leadUser?->contact_number,
                 'assigned_team_id' => $b->assigned_team_id,
@@ -980,12 +1032,14 @@ class CustomerBookingController extends Controller
             }
 
             $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
-            $activeBookingsOnDate = Booking::whereDate('scheduled_date', $targetDateYmd)
+            // Lock active rows on date then evaluate total daily slots consumed (accounting for multi-team assignments)
+            Booking::whereDate('scheduled_date', $targetDateYmd)
                 ->whereNotIn('booking_status', ['Cancelled', 'Reschedule Notice'])
                 ->lockForUpdate()
-                ->count();
+                ->get(['booking_id']);
+            $activeSlotsOnDate = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::getDateScheduleSummary($targetDateYmd, null, true)['slots_used'];
 
-            if ($activeBookingsOnDate >= $maxDailySlots) {
+            if ($activeSlotsOnDate >= $maxDailySlots) {
                 throw ValidationException::withMessages([
                     'scheduled_date' => ["All {$maxDailySlots} daily booking slots for {$scheduledDateTime->format('M d, Y')} are already full. This date is unavailable unless a booking is cancelled or rescheduled."],
                 ]);
@@ -1412,12 +1466,9 @@ class CustomerBookingController extends Controller
         }
 
         $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
-        $activeBookingsOnDate = Booking::where('booking_id', '!=', $booking->booking_id)
-            ->whereDate('scheduled_date', $targetDateYmd)
-            ->whereNotIn('booking_status', ['Cancelled', 'Reschedule Notice'])
-            ->count();
+        $activeSlotsOnDate = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::getDateScheduleSummary($targetDateYmd, (int) $booking->booking_id, true)['slots_used'];
 
-        if ($activeBookingsOnDate >= $maxDailySlots) {
+        if ($activeSlotsOnDate >= $maxDailySlots) {
             throw ValidationException::withMessages([
                 'new_scheduled_date' => ["All {$maxDailySlots} daily booking slots for {$newDate->format('M d, Y')} are already full. This date is unavailable unless a booking is cancelled or rescheduled."],
             ]);
@@ -2192,16 +2243,35 @@ class CustomerBookingController extends Controller
             ->whereNotNull('scheduled_date')
             ->whereDate('scheduled_date', '>=', now()->toDateString())
             ->whereNotIn('booking_status', ['Cancelled', 'Reschedule Notice'])
-            ->get(['booking_id', 'scheduled_date', 'booking_status']);
+            ->get([
+                'booking_id',
+                'service_id',
+                'scheduled_date',
+                'booking_status',
+                'lead_technician_id',
+                'assistant_technician_id',
+                'assigned_tech_id',
+                'assigned_team_id',
+                'service_details',
+            ]);
 
-        $dailySlotCounts = [];
+        $dailySlotCounts = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::computeDailySlotCountsFromRows($activeBookings);
         $bookingsByDate = [];
         foreach ($activeBookings as $b) {
             $dt = Carbon::parse($b->scheduled_date);
             $ymd = $dt->format('Y-m-d');
             $time24 = $dt->format('H:i');
 
-            $dailySlotCounts[$ymd] = ($dailySlotCounts[$ymd] ?? 0) + 1;
+            $details = ! empty($b->service_details)
+                ? (is_string($b->service_details) ? (json_decode($b->service_details, true) ?: []) : (array) $b->service_details)
+                : [];
+            $isApprovedActive = ! in_array($b->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
+            $isOcular = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::isOcularBookingRow($b, $details);
+            $techIds = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::extractAssignedTechnicianIdsFromRow($b, $details);
+            $isFixedSlot = $isOcular || ! $isApprovedActive || empty($techIds);
+            $assignedTechCount = $isFixedSlot ? 0 : max(2, count($techIds));
+            $slotsConsumed = $isFixedSlot ? 1 : (int) ceil($assignedTechCount / 2);
+
             if (! isset($bookingsByDate[$ymd])) {
                 $bookingsByDate[$ymd] = [];
             }
@@ -2209,6 +2279,9 @@ class CustomerBookingController extends Controller
                 'booking_id' => (int) $b->booking_id,
                 'time' => $time24,
                 'status' => $b->booking_status,
+                'slots_consumed' => $slotsConsumed,
+                'is_fixed_slot' => $isFixedSlot,
+                'assigned_tech_count' => $assignedTechCount,
             ];
         }
 

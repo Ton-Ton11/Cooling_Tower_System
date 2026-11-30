@@ -52,6 +52,7 @@ const cfg = {
     Available: GREEN,
     "Available / On Hand": GREEN,
     Paid: GREEN,
+    Free: GREEN,
     Sold: GREEN,
     Exported: GREEN,
     Valid: GREEN,

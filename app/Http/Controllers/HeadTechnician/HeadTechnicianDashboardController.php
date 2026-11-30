@@ -65,7 +65,7 @@ class HeadTechnicianDashboardController extends TechnicianBaseController
                 ->count(),
             'avg_rating'           => $avgRatingRow ? round((float) $avgRatingRow, 1) : 5.0,
             'pending_checklists'   => DB::table('tool_checklists')->where('status', 'Pending')->count(),
-            'announcements'        => DB::table('announcements')->count(),
+            'announcements'        => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
         ];
 
         $activeJobs = $this->bookingsBaseQuery()

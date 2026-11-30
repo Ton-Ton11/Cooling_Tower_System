@@ -44,7 +44,12 @@ class TopbarWidgetController extends Controller
                 $table->id();
                 $table->unsignedBigInteger('user_id')->unique();
                 $table->timestamp('last_read_at')->nullable();
+                $table->unsignedBigInteger('messages_cleared_until_id')->default(0);
                 $table->timestamps();
+            });
+        } elseif (! Schema::hasColumn('user_notification_reads', 'messages_cleared_until_id')) {
+            Schema::table('user_notification_reads', function (Blueprint $table) {
+                $table->unsignedBigInteger('messages_cleared_until_id')->default(0)->after('last_read_at');
             });
         }
     }
@@ -69,6 +74,7 @@ class TopbarWidgetController extends Controller
 
         $readRow = DB::table('user_notification_reads')->where('user_id', $userId)->first();
         $lastReadAt = $readRow?->last_read_at ? Carbon::parse($readRow->last_read_at) : null;
+        $clearedUntilId = (int) ($readRow?->messages_cleared_until_id ?? 0);
 
         // 1. Build Notifications (for both Customers and Employees, including Head Technician)
         $notifications = $this->buildNotificationsForUser($userId, $effectiveRoleId, $isHeadTech, $lastReadAt);
@@ -96,6 +102,7 @@ class TopbarWidgetController extends Controller
             ->join('users as senders', 'senders.user_id', '=', 'staff_messages.sender_id')
             ->leftJoin('roles as sender_roles', 'sender_roles.role_id', '=', 'senders.role_id')
             ->leftJoin('users as recipients', 'recipients.user_id', '=', 'staff_messages.recipient_id')
+            ->where('staff_messages.message_id', '>', $clearedUntilId)
             ->where(function ($q) use ($userId) {
                 $q->where('staff_messages.recipient_id', $userId)
                     ->orWhereNull('staff_messages.recipient_id')
@@ -261,6 +268,37 @@ class TopbarWidgetController extends Controller
             ->update(['is_read' => true, 'updated_at' => now()]);
 
         return response()->json(['status' => 'ok']);
+    }
+
+    /**
+     * Clear the current employee's (including Super Admin) messages inbox without affecting other staff.
+     */
+    public function clearMessages(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $isHeadTech = $user && ((int) $user->role_id === 7);
+        if (! $user || (! $isHeadTech && (int) $user->role_id === 6)) {
+            abort(403, 'Employee access required.');
+        }
+
+        $this->ensureWidgetTablesExist();
+        $userId = (int) $user->user_id;
+        $maxMessageId = (int) (DB::table('staff_messages')->max('message_id') ?? 0);
+
+        DB::table('user_notification_reads')->updateOrInsert(
+            ['user_id' => $userId],
+            [
+                'messages_cleared_until_id' => $maxMessageId,
+                'updated_at'                => now(),
+                'created_at'                => now(),
+            ]
+        );
+
+        return response()->json([
+            'status'                => 'ok',
+            'messages'              => [],
+            'unread_messages_count' => 0,
+        ]);
     }
 
     /**

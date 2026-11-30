@@ -225,7 +225,7 @@ class CustomerDashboardController extends Controller
                 'cancelled_bookings' => $cancelledCount,
                 'total_bookings' => $totalCount,
                 'complaints' => $complaintsCount,
-                'announcements' => $announcements->count(),
+                'announcements' => \App\Services\AnnouncementReadService::unreadCountForUser((int) $user->user_id, (int) $user->role_id),
             ],
             'recent_bookings' => $recentBookings,
             'upcoming_appointment' => $upcomingBooking ? [
@@ -337,6 +337,11 @@ class CustomerDashboardController extends Controller
                     'updated_at' => $row->updated_at,
                 ];
             });
+
+        \App\Services\AnnouncementReadService::markAsRead(
+            (int) $request->user()->user_id,
+            $announcements->pluck('id')
+        );
 
         return response()->json([
             'data' => $announcements,

@@ -2,6 +2,7 @@ import { Head, Link } from '@inertiajs/react';
 import React from "react";
 import { ThermometerSnowflake, Wrench, CalendarCheck, ArrowRight, ShieldCheck, Clock, CheckCircle2, Phone, MapPin, Award, Check, Copy } from "lucide-react";
 import logo from "../../imports/cooling_tower_airconditioning_services_logo-1.jpg";
+import acTechnicianImg from "../../imports/ac-technician.jpeg";
 
 const ACCREDITED_BRANDS = [
   { name: "Panasonic"},
@@ -265,7 +266,7 @@ export default function App() {
             <div className="relative">
               <div className="aspect-[4/3] rounded-xl overflow-hidden border border-[#E2E8F0]">
                 <img 
-                  src="https://images.unsplash.com/photo-1581094794329-c8112a89af12?auto=format&fit=crop&q=80&w=1200" 
+                  src={acTechnicianImg} 
                   alt="Technician working on AC"
                   className="w-full h-full object-cover"
                 />

@@ -253,6 +253,8 @@ class RegisteredUserController extends Controller
 
         Auth::login($user);
 
+        Inertia::clearHistory();
+
         return redirect()->route('customer.dashboard');
     }
 

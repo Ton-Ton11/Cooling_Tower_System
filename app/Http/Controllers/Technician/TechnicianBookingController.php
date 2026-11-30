@@ -375,6 +375,52 @@ class TechnicianBookingController extends TechnicianBaseController
                 fn ($c) => in_array((string) ($c['status'] ?? ''), ['Approved', 'Completed'], true)
             );
 
+            $leadTechIdNum = $leadId ? (int) $leadId : 0;
+            $assistantTechIdNum = $assistantId ? (int) $assistantId : 0;
+            $additionalTeams = is_array($serviceDetails['additional_teams'] ?? null)
+                ? array_values($serviceDetails['additional_teams'])
+                : [];
+            $additionalTechsRaw = is_array($serviceDetails['additional_technicians'] ?? null)
+                ? array_values($serviceDetails['additional_technicians'])
+                : [];
+            $extraTechnicians = [];
+            $seenExtraIds = array_filter([$leadTechIdNum, $assistantTechIdNum]);
+            foreach ($additionalTeams as $at) {
+                $tLabel = $at['team_name'] ?? null;
+                foreach (($at['members'] ?? []) as $mem) {
+                    $mId = (int) ($mem['user_id'] ?? 0);
+                    $mName = trim((string) ($mem['full_name'] ?? ''));
+                    if ($mName === '' || ($mId && in_array($mId, $seenExtraIds, true))) {
+                        continue;
+                    }
+                    if ($mId) {
+                        $seenExtraIds[] = $mId;
+                    }
+                    $extraTechnicians[] = [
+                        'user_id' => $mId ?: null,
+                        'full_name' => $mName,
+                        'role' => $tLabel ?: 'Technician',
+                        'team_name' => $tLabel,
+                    ];
+                }
+            }
+            foreach ($additionalTechsRaw as $et) {
+                $eId = (int) ($et['user_id'] ?? 0);
+                $eName = trim((string) ($et['full_name'] ?? ''));
+                if ($eName === '' || ($eId && in_array($eId, $seenExtraIds, true))) {
+                    continue;
+                }
+                if ($eId) {
+                    $seenExtraIds[] = $eId;
+                }
+                $extraTechnicians[] = [
+                    'user_id' => $eId ?: null,
+                    'full_name' => $eName,
+                    'role' => $et['role'] ?? 'Technician',
+                    'team_name' => null,
+                ];
+            }
+
             return [
                 'booking_id' => (int) $row->booking_id,
                 'is_ocular_inspection' => $isOcularInspection,
@@ -402,6 +448,11 @@ class TechnicianBookingController extends TechnicianBaseController
                 'lead_technician_name' => $leadName,
                 'assistant_technician_id' => $assistantId ? (int) $assistantId : null,
                 'assistant_technician_name' => $assistantName,
+                'additional_teams' => $additionalTeams,
+                'additional_technicians' => $extraTechnicians,
+                'assigned_technicians' => is_array($serviceDetails['assigned_technicians'] ?? null)
+                    ? array_values($serviceDetails['assigned_technicians'])
+                    : [],
                 'assigned_tech_id' => $leadId ? (int) $leadId : null,
                 'assigned_tech_name' => $leadName,
                 'assigned_team_id' => $row->assigned_team_id ? (int) $row->assigned_team_id : null,
@@ -510,10 +561,13 @@ class TechnicianBookingController extends TechnicianBaseController
         $inOcularPersonnel = collect($serviceDetailsForAuth['ocular_personnel'] ?? [])
             ->contains(fn ($p) => (int) ($p['user_id'] ?? 0) === $userId);
 
+        $inAssignedRoster = in_array($userId, self::extractAssignedTechnicianIdsFromRow($booking, $serviceDetailsForAuth), true);
+
         $isAssigned = ((int) $booking->assigned_tech_id === $userId)
             || ((int) $booking->lead_technician_id === $userId)
             || ((int) $booking->assistant_technician_id === $userId)
             || $inOcularPersonnel
+            || $inAssignedRoster
             || ($booking->assigned_team_id && in_array((int) $booking->assigned_team_id, $myTeamIds, true));
 
         if (in_array((int) $request->user()->role_id, [5, 7], true) && ! $isAssigned && ! $request->user()->isHeadTechnician()) {
@@ -606,9 +660,12 @@ class TechnicianBookingController extends TechnicianBaseController
             ->pluck('team_id')
             ->all();
 
+        $inAssignedRoster = in_array($userId, self::extractAssignedTechnicianIdsFromRow($booking), true);
+
         $isAssigned = ((int) $booking->assigned_tech_id === $userId)
             || ((int) $booking->lead_technician_id === $userId)
             || ((int) $booking->assistant_technician_id === $userId)
+            || $inAssignedRoster
             || (empty($booking->lead_technician_id) && empty($booking->assistant_technician_id) && empty($booking->assigned_tech_id) && $booking->assigned_team_id && in_array((int) $booking->assigned_team_id, $myTeamIds, true));
 
         if (in_array((int) $request->user()->role_id, [5, 7], true) && ! $isAssigned && ! $request->user()->isHeadTechnician()) {
@@ -930,9 +987,12 @@ class TechnicianBookingController extends TechnicianBaseController
             ? (is_string($booking->service_details) ? (json_decode($booking->service_details, true) ?: []) : [])
             : [];
 
+        $inAssignedRoster = in_array($userId, self::extractAssignedTechnicianIdsFromRow($booking), true);
+
         $isAssigned = ((int) $booking->assigned_tech_id === $userId)
             || ((int) $booking->lead_technician_id === $userId)
             || ((int) $booking->assistant_technician_id === $userId)
+            || $inAssignedRoster
             || (empty($booking->lead_technician_id) && empty($booking->assistant_technician_id) && empty($booking->assigned_tech_id) && $booking->assigned_team_id && in_array((int) $booking->assigned_team_id, $myTeamIds, true));
 
         if (in_array((int) $request->user()->role_id, [5, 7], true) && ! $isAssigned && ! $request->user()->isHeadTechnician()) {
@@ -1057,10 +1117,13 @@ class TechnicianBookingController extends TechnicianBaseController
         $inOcularPersonnel = collect($serviceDetails['ocular_personnel'] ?? [])
             ->contains(fn ($p) => (int) ($p['user_id'] ?? 0) === $userId);
 
+        $inAssignedRoster = in_array($userId, self::extractAssignedTechnicianIdsFromRow($booking, $serviceDetails), true);
+
         $isAssigned = ((int) $booking->assigned_tech_id === $userId)
             || ((int) $booking->lead_technician_id === $userId)
             || ((int) $booking->assistant_technician_id === $userId)
             || $inOcularPersonnel
+            || $inAssignedRoster
             || (empty($booking->lead_technician_id) && empty($booking->assistant_technician_id) && empty($booking->assigned_tech_id) && $booking->assigned_team_id && in_array((int) $booking->assigned_team_id, $myTeamIds, true));
 
         if (in_array((int) $request->user()->role_id, [5, 7], true) && ! $isAssigned && ! $request->user()->isHeadTechnician()) {

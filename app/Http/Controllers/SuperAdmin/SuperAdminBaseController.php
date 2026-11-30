@@ -524,11 +524,13 @@ abstract class SuperAdminBaseController extends Controller
             ->select([
                 'bookings.booking_id',
                 'bookings.client_id',
+                'bookings.service_id',
                 'bookings.assigned_by',
                 'bookings.scheduled_date',
                 'bookings.booking_status',
                 'bookings.quotation_status',
                 'bookings.cancellation_reason',
+                'bookings.service_payment_method',
                 'bookings.service_details',
                 'bookings.notes as booking_notes',
                 'bookings.created_at',
@@ -927,7 +929,28 @@ abstract class SuperAdminBaseController extends Controller
 
         $maintenanceRemindersByBooking = app(\App\Services\ForecastingService::class)->getBookingMaintenanceRemindersMap($rows);
 
-        return $rows->map(function ($row) use ($latestChecklistByBooking, $unitOrdersByInstall, $unitOrdersById, $itemOrdersByBooking, $itemOrdersById, $maintenanceRemindersByBooking) {
+        $paymentsByBooking = collect();
+        if (! empty($bookingIds) && \Illuminate\Support\Facades\Schema::hasTable('payment')) {
+            $paymentsByBooking = DB::table('payment')
+                ->whereIn('booking_id', $bookingIds)
+                ->orderByDesc('payment_id')
+                ->get([
+                    'payment_id',
+                    'booking_id',
+                    'payment_type',
+                    'payment_method',
+                    'payment_status',
+                    'amount_paid',
+                    'reference_number',
+                    'sender_name',
+                    'sender_number',
+                    'receipt_image',
+                    'payment_date',
+                ])
+                ->groupBy('booking_id');
+        }
+
+        return $rows->map(function ($row) use ($latestChecklistByBooking, $unitOrdersByInstall, $unitOrdersById, $itemOrdersByBooking, $itemOrdersById, $maintenanceRemindersByBooking, $paymentsByBooking) {
             $leadId = $row->lead_technician_id ?? $row->assigned_tech_id ?? null;
             $leadName = $row->lead_tech_user_id
                 ? $this->formatName($row->lead_tech_given_name, $row->lead_tech_middle_name, $row->lead_tech_last_name)
@@ -950,12 +973,77 @@ abstract class SuperAdminBaseController extends Controller
                 || ! empty($serviceDetails['is_ocular_inspection']);
             $ocularPersonnel = self::normalizeOcularPersonnel($serviceDetails['ocular_personnel'] ?? []);
 
-            // Generate dynamic team name representing the assigned team or ocular inspection personnel
+            $assignedTechRoster = is_array($serviceDetails['assigned_technicians'] ?? null)
+                ? array_values($serviceDetails['assigned_technicians'])
+                : [];
+            $additionalTechs = is_array($serviceDetails['additional_technicians'] ?? null)
+                ? array_values($serviceDetails['additional_technicians'])
+                : [];
+            $additionalTeams = is_array($serviceDetails['additional_teams'] ?? null)
+                ? array_values($serviceDetails['additional_teams'])
+                : [];
+
+            if (empty($assignedTechRoster) && ($leadId || $assistantId)) {
+                if ($leadId) {
+                    $assignedTechRoster[] = [
+                        'user_id' => (int) $leadId,
+                        'full_name' => $leadName ?: "Technician #{$leadId}",
+                        'role' => 'Lead Technician',
+                        'team_id' => $row->assigned_team_id ? (int) $row->assigned_team_id : null,
+                        'team_name' => $row->assigned_team_name ?? null,
+                    ];
+                }
+                if ($assistantId) {
+                    $assignedTechRoster[] = [
+                        'user_id' => (int) $assistantId,
+                        'full_name' => $assistantName ?: "Technician #{$assistantId}",
+                        'role' => 'Assistant Technician',
+                        'team_id' => $row->assigned_team_id ? (int) $row->assigned_team_id : null,
+                        'team_name' => $row->assigned_team_name ?? null,
+                    ];
+                }
+            }
+
+            $allAssignedIds = self::extractAssignedTechnicianIdsFromRow($row, $serviceDetails);
+            $slotsConsumed = $isOcular
+                ? 1
+                : (isset($serviceDetails['slots_consumed'])
+                    ? max(1, (int) $serviceDetails['slots_consumed'])
+                    : max(1, (int) ceil(max(2, count($allAssignedIds)) / 2)));
+            $tempTeamDisband = self::bookingTriggersTempTeamDisband($row, $serviceDetails);
+
+            // Generate dynamic team name representing the assigned team(s) or ocular inspection personnel
             $teamName = null;
             if (! empty($ocularPersonnel)) {
                 $teamName = collect($ocularPersonnel)
                     ->map(fn ($p) => ($p['full_name'] ?? 'Staff') . (! empty($p['role_name']) ? " ({$p['role_name']})" : ''))
                     ->implode(', ');
+            } elseif (! empty($additionalTeams) || ! empty($additionalTechs)) {
+                $parts = [];
+                if (! empty($row->assigned_team_name)) {
+                    $parts[] = $row->assigned_team_name;
+                } elseif ($leadName && $assistantName) {
+                    $parts[] = "{$leadName} & {$assistantName}";
+                } elseif ($leadName) {
+                    $parts[] = "{$leadName} (Lead)";
+                }
+                foreach ($additionalTeams as $at) {
+                    if (! empty($at['team_name'])) {
+                        $parts[] = $at['team_name'];
+                    }
+                }
+                if (! empty($additionalTechs)) {
+                    $extraNames = collect($additionalTechs)
+                        ->pluck('full_name')
+                        ->filter()
+                        ->values()
+                        ->all();
+                    if (! empty($extraNames)) {
+                        $parts[] = implode(', ', $extraNames);
+                    }
+                }
+                $baseSummary = implode(' + ', array_filter($parts));
+                $teamName = sprintf('%s (%d techs)', $baseSummary, count($allAssignedIds));
             } elseif ($leadName && $assistantName) {
                 $teamName = "{$leadName} & {$assistantName}";
             } elseif ($leadName) {
@@ -963,6 +1051,28 @@ abstract class SuperAdminBaseController extends Controller
             } elseif (! empty($row->assigned_team_name)) {
                 $teamName = $row->assigned_team_name;
             }
+
+            $bookingPayments = $paymentsByBooking->get($row->booking_id, collect());
+            $paymentProofs = $bookingPayments
+                ->filter(fn ($p) => ! empty($p->receipt_image))
+                ->map(fn ($p) => [
+                    'payment_id' => (int) $p->payment_id,
+                    'payment_type' => $p->payment_type ?: 'Reservation Payment',
+                    'payment_method' => $p->payment_method ?: 'GCash',
+                    'payment_status' => $p->payment_status,
+                    'amount_paid' => (float) ($p->amount_paid ?? 0),
+                    'reference_number' => $p->reference_number,
+                    'sender_name' => $p->sender_name,
+                    'sender_number' => $p->sender_number,
+                    'receipt_url' => self::formatStorageUrl($p->receipt_image),
+                    'payment_date' => $p->payment_date,
+                ])
+                ->values()
+                ->all();
+
+            $latestSenderPayment = $bookingPayments->first(fn ($p) => ! empty($p->sender_name) || ! empty($p->sender_number))
+                ?? $bookingPayments->first();
+            $primaryReceiptUrl = $paymentProofs[0]['receipt_url'] ?? null;
 
             $unitsData = [];
             if (! empty($row->units_data)) {
@@ -983,6 +1093,25 @@ abstract class SuperAdminBaseController extends Controller
                 ?? (! empty($serviceDetails['ac_unit_order_id']) ? $unitOrdersById->get((int) $serviceDetails['ac_unit_order_id']) : null);
             $linkedItemOrder = $itemOrdersByBooking->get((int) $row->booking_id)
                 ?? (! empty($serviceDetails['item_order_id']) ? $itemOrdersById->get((int) $serviceDetails['item_order_id']) : null);
+
+            if (empty($paymentProofs) && $linkedUnitOrder && ! empty($linkedUnitOrder->down_payment_receipt_path)) {
+                $unitProofUrl = self::formatStorageUrl($linkedUnitOrder->down_payment_receipt_path);
+                if ($unitProofUrl) {
+                    $paymentProofs[] = [
+                        'payment_id' => 'unit-' . (int) $linkedUnitOrder->order_id,
+                        'payment_type' => 'Down Payment',
+                        'payment_method' => 'GCash',
+                        'payment_status' => 'Paid',
+                        'amount_paid' => (float) ($linkedUnitOrder->down_payment_amount ?? 0),
+                        'reference_number' => $linkedUnitOrder->reference_number ?? $row->reference_number,
+                        'sender_name' => $linkedUnitOrder->sender_name ?? null,
+                        'sender_number' => $linkedUnitOrder->sender_number ?? null,
+                        'receipt_url' => $unitProofUrl,
+                        'payment_date' => $linkedUnitOrder->created_at ?? null,
+                    ];
+                    $primaryReceiptUrl = $unitProofUrl;
+                }
+            }
 
             return [
                 'booking_id' => (int) $row->booking_id,
@@ -1020,6 +1149,12 @@ abstract class SuperAdminBaseController extends Controller
                 ],
                 'assigned_team_id' => $row->assigned_team_id ? (int) $row->assigned_team_id : null,
                 'assigned_team_name' => $teamName,
+                'assigned_technicians' => $assignedTechRoster,
+                'additional_technicians' => $additionalTechs,
+                'additional_teams' => $additionalTeams,
+                'additional_team_ids' => array_values(array_filter(array_map(fn ($t) => isset($t['team_id']) ? (int) $t['team_id'] : null, $additionalTeams))),
+                'slots_consumed' => $slotsConsumed,
+                'temp_team_disband' => $tempTeamDisband,
                 'assigned_by' => $row->assigned_by ? (int) $row->assigned_by : null,
                 'assigned_by_name' => isset($row->assigner_given_name) ? $this->formatName($row->assigner_given_name, $row->assigner_middle_name, $row->assigner_last_name) : null,
                 'assigned_at' => $row->assigned_at ?? null,
@@ -1031,18 +1166,31 @@ abstract class SuperAdminBaseController extends Controller
                 'booking_status' => $row->booking_status,
                 'quotation_status' => $row->quotation_status ?? ($isOcular ? 'Not Applicable' : 'Pending Assessment'),
                 'failed_booking' => $serviceDetails['failed_booking'] ?? null,
-                'service_payment_method' => $row->service_payment_method ?? ($isOcular ? 'Free' : 'Cash'),
+                'is_free_booking' => $isOcular || ! empty($serviceDetails['booking_fee_waived']) || ! empty($serviceDetails['item_order_id']),
+                'service_payment_method' => ($isOcular && $row->booking_status === 'Cancelled')
+                    ? 'Cancelled'
+                    : ($row->service_payment_method ?? ($isOcular ? 'Free' : 'Cash')),
                 'service_details' => $serviceDetails,
                 'units_data' => $unitsData,
                 'quotation_data' => $quotationData,
                 'notes' => $row->notes ?? null,
                 'cancellation_reason' => $row->cancellation_reason ?? null,
                 'created_at' => $row->created_at,
-                'payment_status' => $row->payment_status ?? ($isOcular ? 'Free' : 'Pending'),
-                'payment_method' => $row->payment_method ?? ($isOcular ? 'Free Service' : null),
+                'payment_status' => ($isOcular && $row->booking_status === 'Cancelled')
+                    ? 'Cancelled'
+                    : ($row->payment_status ?? ($isOcular ? 'Free' : 'Pending')),
+                'payment_method' => ($isOcular && $row->booking_status === 'Cancelled')
+                    ? 'Cancelled'
+                    : ($row->payment_method ?? ($isOcular ? 'Free Service' : null)),
                 'reference_number' => $row->payment_reference_number ?? null,
-                'amount_paid' => $row->amount_paid !== null ? (float) $row->amount_paid : ($isOcular ? 0.0 : null),
+                'amount_paid' => ($isOcular && $row->booking_status === 'Cancelled')
+                    ? 0.0
+                    : ($row->amount_paid !== null ? (float) $row->amount_paid : ($isOcular ? 0.0 : null)),
                 'payment_date' => $row->payment_date,
+                'payment_receipt_url' => $primaryReceiptUrl ?: ($linkedUnitOrder['down_payment_receipt_url'] ?? null),
+                'payment_sender_name' => $latestSenderPayment->sender_name ?? null,
+                'payment_sender_number' => $latestSenderPayment->sender_number ?? null,
+                'payment_proofs' => $paymentProofs,
                 'checklist_id' => $latestChecklist ? (int) $latestChecklist->checklist_id : null,
                 'checklist_status' => $latestChecklist->status ?? null,
                 'service_report' => $row->service_report_id ? [
@@ -1300,6 +1448,7 @@ abstract class SuperAdminBaseController extends Controller
 
             $failedBookingStatus = $serviceDetails['failed_booking']['status'] ?? null;
             $isCancelledService = ($row->booking_status === 'Cancelled') && $saleType === 'service';
+            $isOcular = self::isOcularBookingRow($row, $serviceDetails);
             $reservationPaidAmt = (float) ($paymentsByBooking->get($row->booking_id) ?? collect())
                 ->filter(function ($p) {
                     $t = strtolower((string) ($p->payment_type ?? ''));
@@ -1309,16 +1458,22 @@ abstract class SuperAdminBaseController extends Controller
                 ->sum('amount_paid');
 
             // Booking Fee
-            $isBookingFeeWaived = ! empty($serviceDetails['booking_fee_waived']) || ! empty($serviceDetails['item_order_id']);
+            $isBookingFeeWaived = $isOcular || ! empty($serviceDetails['booking_fee_waived']) || ! empty($serviceDetails['item_order_id']);
             $bookingFee = $saleType === 'service'
                 ? ($isBookingFeeWaived ? 0.00 : ($downPaymentCredited > 0 ? $downPaymentCredited : ($reservationPaidAmt > 0 ? $reservationPaidAmt : 50.00)))
                 : null;
 
             // Base Price & Total Cost (for cancelled bookings with forfeited reservation fee, only record the paid booking fee)
-            $isCancelledForfeited = $isCancelledService && ! $turnoverVerified;
+            $isCancelledFreeOcular = $isCancelledService && ($isOcular || ($isBookingFeeWaived && $reservationPaidAmt <= 0.0 && (float) ($row->amount_paid ?? 0) <= 0.0));
+            $isCancelledForfeited = $isCancelledService && ! $turnoverVerified && ! $isCancelledFreeOcular;
             $rowBookingPrice = (float) ($row->booking_price ?? 0.0);
             $rowBasePrice = (float) ($row->base_price ?? 0.0);
-            if ($isCancelledForfeited) {
+            if ($isCancelledFreeOcular) {
+                $sparePartsPrice = 0.0;
+                $basePrice = 0.0;
+                $bookingFee = 0.00;
+                $totalCost = 0.0;
+            } elseif ($isCancelledForfeited) {
                 $sparePartsPrice = 0.0;
                 $basePrice = 0.0;
                 $bookingFee = $reservationPaidAmt > 0
@@ -1340,25 +1495,32 @@ abstract class SuperAdminBaseController extends Controller
                 $totalCost = $basePrice + $sparePartsPrice;
             }
 
-            $amountPaid = $row->amount_paid !== null
-                ? (float) $row->amount_paid
-                : ($invSale ? (float) $invSale->total_amount : 0.0);
+            $amountPaid = $isCancelledFreeOcular
+                ? 0.0
+                : ($row->amount_paid !== null
+                    ? (float) $row->amount_paid
+                    : ($invSale ? (float) $invSale->total_amount : 0.0));
 
-            if ($amountPaid === 0.0 && ($amountTurnedOver > 0 || in_array($row->booking_status, ['Partially Completed', 'Completed'], true))) {
-                $amountPaid = $totalCost > 0 ? $totalCost : ($amountTurnedOver + $downPaymentCredited);
-            } elseif ($amountPaid === 0.0 && $invSale) {
-                $amountPaid = (float) $invSale->total_amount;
-            } elseif ($isCancelledForfeited && $amountPaid === 0.0 && ($row->payment_status ?? '') === 'Paid') {
-                $amountPaid = (float) $bookingFee;
+            if (! $isCancelledFreeOcular) {
+                if ($amountPaid === 0.0 && ($amountTurnedOver > 0 || in_array($row->booking_status, ['Partially Completed', 'Completed'], true))) {
+                    $amountPaid = $totalCost > 0 ? $totalCost : ($amountTurnedOver + $downPaymentCredited);
+                } elseif ($amountPaid === 0.0 && $invSale) {
+                    $amountPaid = (float) $invSale->total_amount;
+                } elseif ($isCancelledForfeited && $amountPaid === 0.0 && ($row->payment_status ?? '') === 'Paid') {
+                    $amountPaid = (float) $bookingFee;
+                }
             }
 
             $isForfeitedBookingFee = $isCancelledService
+                && ! $isCancelledFreeOcular
                 && ($row->payment_status === 'Paid')
                 && ($amountPaid > 0 || ($bookingFee ?? 0) > 0);
             if ($isForfeitedBookingFee) {
                 $saleCategory = $failedBookingStatus === 'Valid' || ! empty($serviceDetails['booking_fee_forfeited'])
                     ? 'Cancelled Booking (Forfeited Fee)'
                     : 'Cancelled Booking Fee';
+            } elseif ($isCancelledFreeOcular && $isOcular) {
+                $saleCategory = 'Ocular Inspection (Cancelled)';
             }
 
             // Managed by / Sold by
@@ -1477,6 +1639,15 @@ abstract class SuperAdminBaseController extends Controller
                 ->sortByDesc(fn ($r) => ($r['document_kind'] !== 'acknowledgement_receipt' ? 1000000 : 0) + (int) $r['receipt_id'])
                 ->first();
 
+            $resolvedPaymentMethod = $isCancelledFreeOcular
+                ? 'Cancelled'
+                : ($row->payment_method ?: ($invSale->payment_method ?? ($turnover['payment_method'] ?? ($isOcular ? 'Free Service' : 'Cash'))));
+            $resolvedPaymentStatus = $isCancelledFreeOcular
+                ? 'Cancelled'
+                : ($row->payment_status ?? (in_array($row->booking_status, ['Partially Completed', 'Completed'], true)
+                    ? 'Paid'
+                    : ($invSale->payment_status ?? ($isOcular ? 'Free' : 'Pending'))));
+
             return [
                 'booking_id' => (int) $row->booking_id,
                 'sale_id' => $invSale ? (int) $invSale->sale_id : null,
@@ -1484,6 +1655,8 @@ abstract class SuperAdminBaseController extends Controller
                 'record_type' => $saleType === 'tools_materials' ? 'for_sale_item' : $saleType,
                 'sale_category' => $saleCategory,
                 'is_repair' => $isRepair,
+                'is_ocular_inspection' => $isOcular,
+                'is_free_booking_fee' => ($isBookingFeeWaived && $saleType === 'service'),
                 'booking_fee' => $bookingFee,
                 'base_price' => $basePrice,
                 'spare_parts_price' => $sparePartsPrice,
@@ -1532,8 +1705,8 @@ abstract class SuperAdminBaseController extends Controller
                 'turnover_verified_at' => $turnover['verified_at'] ?? null,
                 'requested_by_name' => $serviceDetails['requested_by_name'] ?? null,
                 'payments' => $bookingPayments,
-                'payment_method' => $row->payment_method ?: ($invSale->payment_method ?? ($turnover['payment_method'] ?? 'Cash')),
-                'payment_status' => $row->payment_status ?? (in_array($row->booking_status, ['Partially Completed', 'Completed'], true) ? 'Paid' : ($invSale->payment_status ?? 'Pending')),
+                'payment_method' => $resolvedPaymentMethod,
+                'payment_status' => $resolvedPaymentStatus,
                 'payment_date' => $row->payment_date ?? ($invSale->sold_at ?? $row->created_at),
                 'rating' => $row->rating ? (int) $row->rating : null,
                 'feedback' => $row->feedback,
@@ -2297,7 +2470,7 @@ abstract class SuperAdminBaseController extends Controller
             ];
         }
 
-        // CASE 3: Approved / Dispatched — Assign Technician Pair or Formed Team (Max 4 bookings/day)
+        // CASE 3: Approved / Dispatched — Assign Technician Pair, Formed Team, + Optional Additional Teams / Technicians
         $techRule = function () {
             return \Illuminate\Validation\Rule::exists('users', 'user_id')->where(function ($query) {
                 $query->whereIn('role_id', [5, 7])
@@ -2307,46 +2480,33 @@ abstract class SuperAdminBaseController extends Controller
             });
         };
 
+        $activeTeamRule = \Illuminate\Validation\Rule::exists('technician_teams', 'team_id')->where('status', 'Active');
+
         $validated = validator($payload, [
             'lead_technician_id' => ['nullable', 'integer', $techRule()],
             'assistant_technician_id' => ['nullable', 'integer', 'different:lead_technician_id', $techRule()],
             'assigned_tech_id' => ['nullable', 'integer', $techRule()],
-            'assigned_team_id' => [
-                'nullable',
-                'integer',
-                \Illuminate\Validation\Rule::exists('technician_teams', 'team_id')->where('status', 'Active'),
-            ],
+            'assigned_team_id' => ['nullable', 'integer', $activeTeamRule],
+            'additional_technician_ids' => ['nullable', 'array'],
+            'additional_technician_ids.*' => ['integer', $techRule()],
+            'additional_team_ids' => ['nullable', 'array'],
+            'additional_team_ids.*' => ['integer', $activeTeamRule],
             'booking_status' => ['nullable', \Illuminate\Validation\Rule::in(self::BOOKING_ASSIGNABLE_STATUSES)],
         ])->validate();
 
         $leadTechId = $validated['lead_technician_id'] ?? $validated['assigned_tech_id'] ?? null;
         $assistantTechId = $validated['assistant_technician_id'] ?? null;
-        $teamId = $validated['assigned_team_id'] ?? null;
+        $teamId = isset($validated['assigned_team_id']) && $validated['assigned_team_id'] !== null
+            ? (int) $validated['assigned_team_id']
+            : null;
+        $rawAdditionalTechIds = array_values(array_unique(array_filter(array_map('intval', $validated['additional_technician_ids'] ?? []))));
+        $rawAdditionalTeamIds = array_values(array_unique(array_filter(array_map('intval', $validated['additional_team_ids'] ?? []))));
 
-        if ((empty($leadTechId) || empty($assistantTechId)) && $teamId) {
-            $teamMembers = DB::table('technician_team_members')
-                ->where('team_id', $teamId)
-                ->orderBy('role_in_team', 'desc')
-                ->pluck('technician_id')
-                ->all();
-            $team = DB::table('technician_teams')->where('team_id', $teamId)->first();
-            $leadTechId = $leadTechId ?: ($team->leader_id ?? ($teamMembers[0] ?? null));
-            $assistantTechId = $assistantTechId ?: collect($teamMembers)->first(fn ($id) => (int) $id !== (int) $leadTechId);
+        if ($teamId) {
+            $rawAdditionalTeamIds = array_values(array_filter($rawAdditionalTeamIds, fn ($id) => $id !== $teamId));
         }
 
-        if (empty($leadTechId) || empty($assistantTechId)) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'lead_technician_id' => ['Please assign a two-person technician team (Lead Technician & Assistant Technician) or select an active formed team with at least 2 members.'],
-            ]);
-        }
-
-        if ((int) $leadTechId === (int) $assistantTechId) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'assistant_technician_id' => ['The Lead and Assistant must be two different technicians.'],
-            ]);
-        }
-
-        // Enforce Sunday rest day, max 5 daily slots, and max 1 job per day per technician/team
+        // Enforce Sunday rest day, max daily slots, temporary team disband, and max 1 job/day per technician
         $schedCarbon = $booking->scheduled_date ? Carbon::parse($booking->scheduled_date) : now();
         $targetDateYmd = $schedCarbon->format('Y-m-d');
 
@@ -2356,57 +2516,244 @@ abstract class SuperAdminBaseController extends Controller
             ]);
         }
 
-        $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
-        $maxJobsPerDay = (int) config('booking_schedule.max_jobs_per_team_per_day', 1);
+        $dateSummary = self::getDateScheduleSummary($targetDateYmd, $bookingId, false);
+        $isDateAlreadyDisbanded = (bool) $dateSummary['teams_disbanded'];
 
-        $approvedDailyCount = DB::table('bookings')
-            ->where('booking_id', '!=', $bookingId)
-            ->whereDate('scheduled_date', $targetDateYmd)
-            ->whereNotIn('booking_status', ['Cancelled', 'Pending', 'Payment Incomplete', 'Reschedule Notice'])
-            ->count();
-
-        if ($approvedDailyCount >= $maxDailySlots) {
+        if ($isDateAlreadyDisbanded && ($teamId || ! empty($rawAdditionalTeamIds))) {
             throw \Illuminate\Validation\ValidationException::withMessages([
-                'booking_status' => ["All {$maxDailySlots} daily team job slots on {$targetDateYmd} are already full. Please issue a Reschedule Notice unless a slot is freed by cancellation or reschedule."],
+                'assigned_team_id' => ["Teams are temporarily disbanded on {$targetDateYmd} due to an odd technician assignment. Please select available individual technicians instead."],
             ]);
         }
 
-        if ($teamId) {
-            $teamDailyCount = DB::table('bookings')
-                ->where('booking_id', '!=', $bookingId)
-                ->whereDate('scheduled_date', $targetDateYmd)
-                ->whereNotIn('booking_status', ['Cancelled', 'Pending', 'Payment Incomplete', 'Reschedule Notice'])
-                ->where('assigned_team_id', (int) $teamId)
-                ->count();
+        // Fetch team rows & members for any selected primary/additional teams
+        $allRequestedTeamIds = array_values(array_unique(array_filter(array_merge($teamId ? [$teamId] : [], $rawAdditionalTeamIds))));
+        $teamsById = collect();
+        $membersByTeamId = collect();
+        if (! empty($allRequestedTeamIds)) {
+            $teamsById = DB::table('technician_teams')
+                ->whereIn('team_id', $allRequestedTeamIds)
+                ->get(['team_id', 'team_name', 'leader_id'])
+                ->keyBy('team_id');
+            $membersByTeamId = DB::table('technician_team_members')
+                ->whereIn('team_id', $allRequestedTeamIds)
+                ->orderBy('role_in_team', 'desc')
+                ->get(['team_id', 'technician_id', 'role_in_team'])
+                ->groupBy('team_id');
+        }
 
-            if ($teamDailyCount >= $maxJobsPerDay) {
-                $teamRow = DB::table('technician_teams')->where('team_id', $teamId)->first(['team_name']);
-                $teamLabel = $teamRow->team_name ?? "Team #{$teamId}";
+        if ((empty($leadTechId) || empty($assistantTechId)) && $teamId) {
+            $team = $teamsById->get($teamId);
+            $teamMemberIds = ($membersByTeamId->get($teamId) ?? collect())
+                ->pluck('technician_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $leadTechId = $leadTechId ?: ($team->leader_id ?? ($teamMemberIds[0] ?? null));
+            $assistantTechId = $assistantTechId ?: collect($teamMemberIds)->first(fn ($id) => (int) $id !== (int) $leadTechId);
+        }
+
+        if (empty($leadTechId) || empty($assistantTechId)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'lead_technician_id' => ['Please assign a two-person technician team (Lead Technician & Assistant Technician) or select an active formed team with at least 2 members.'],
+            ]);
+        }
+
+        $leadTechId = (int) $leadTechId;
+        $assistantTechId = (int) $assistantTechId;
+
+        if ($leadTechId === $assistantTechId) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assistant_technician_id' => ['The Lead and Assistant must be two different technicians.'],
+            ]);
+        }
+
+        // Ensure additional individual technicians do not duplicate Lead or Assistant
+        $additionalIndividualIds = array_values(array_filter(
+            $rawAdditionalTechIds,
+            fn ($id) => $id !== $leadTechId && $id !== $assistantTechId
+        ));
+
+        // Expand any additional formed teams into their member technician IDs
+        $additionalTeamMemberIds = [];
+        $additionalTeamsPayload = [];
+        foreach ($rawAdditionalTeamIds as $extraTeamId) {
+            $extraTeam = $teamsById->get($extraTeamId);
+            $extraMemberIds = ($membersByTeamId->get($extraTeamId) ?? collect())
+                ->pluck('technician_id')
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+
+            if (! $extraTeam || count($extraMemberIds) < 2) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'additional_team_ids' => ['Each additional formed team must be active and have at least 2 technicians.'],
+                ]);
+            }
+
+            foreach ($extraMemberIds as $mId) {
+                if ($mId === $leadTechId || $mId === $assistantTechId || in_array($mId, $additionalTeamMemberIds, true) || in_array($mId, $additionalIndividualIds, true)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'additional_team_ids' => ["{$extraTeam->team_name} includes a technician who is already selected for this booking."],
+                    ]);
+                }
+                $additionalTeamMemberIds[] = $mId;
+            }
+
+            $additionalTeamsPayload[] = [
+                'team_id' => (int) $extraTeam->team_id,
+                'team_name' => $extraTeam->team_name,
+                'member_ids' => $extraMemberIds,
+            ];
+        }
+
+        // Also include any 3rd+ members of primary team if primary team has > 2 members (only when not disbanded)
+        $primaryExtraMemberIds = [];
+        if ($teamId) {
+            $primaryMembers = ($membersByTeamId->get($teamId) ?? collect())
+                ->pluck('technician_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            foreach ($primaryMembers as $pmId) {
+                if ($pmId !== $leadTechId && $pmId !== $assistantTechId && ! in_array($pmId, $additionalTeamMemberIds, true) && ! in_array($pmId, $additionalIndividualIds, true)) {
+                    $primaryExtraMemberIds[] = $pmId;
+                }
+            }
+        }
+
+        $allAssignedTechIds = array_values(array_unique(array_merge(
+            [$leadTechId, $assistantTechId],
+            $primaryExtraMemberIds,
+            $additionalTeamMemberIds,
+            $additionalIndividualIds
+        )));
+
+        // Odd technician addition (e.g. +1, +3, +5, +7, +9) or odd total technicians automatically triggers temporary disband for this day only
+        $isOddAdditionalCount = (count($additionalIndividualIds) % 2 === 1) || (count($allAssignedTechIds) % 2 === 1);
+        if ($isOddAdditionalCount) {
+            // Convert any selected primary/additional teams into individual technicians for this day
+            $teamId = null;
+            if (! empty($additionalTeamMemberIds) || ! empty($primaryExtraMemberIds)) {
+                $additionalIndividualIds = array_values(array_unique(array_merge(
+                    $primaryExtraMemberIds,
+                    $additionalTeamMemberIds,
+                    $additionalIndividualIds
+                )));
+                $additionalTeamMemberIds = [];
+                $additionalTeamsPayload = [];
+            }
+        }
+
+        $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
+        $maxJobsPerDay = (int) config('booking_schedule.max_jobs_per_team_per_day', 1);
+
+        $slotsNeededForThisBooking = max(
+            1 + count($additionalTeamsPayload),
+            (int) ceil(count($allAssignedTechIds) / 2)
+        );
+        $projectedDailySlots = $dateSummary['fixed_slots']
+            + (int) ceil(($dateSummary['standard_assigned_techs_sum'] + count($allAssignedTechIds)) / 2);
+
+        if ($projectedDailySlots > $maxDailySlots) {
+            $remainingSlots = max(0, $maxDailySlots - $dateSummary['slots_used']);
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'booking_status' => ["This assignment requires {$slotsNeededForThisBooking} slot(s) on {$targetDateYmd}, but only {$remainingSlots} of {$maxDailySlots} daily slot(s) remain available."],
+            ]);
+        }
+
+        // Verify selected teams are not already booked on targetDateYmd (when teams are active)
+        $finalSelectedTeamIds = array_values(array_unique(array_filter(array_merge(
+            $teamId ? [$teamId] : [],
+            array_column($additionalTeamsPayload, 'team_id')
+        ))));
+        foreach ($finalSelectedTeamIds as $checkTeamId) {
+            if (in_array((int) $checkTeamId, $dateSummary['assigned_team_ids'], true)) {
+                $teamRow = $teamsById->get($checkTeamId) ?: DB::table('technician_teams')->where('team_id', $checkTeamId)->first(['team_name']);
+                $teamLabel = $teamRow->team_name ?? "Team #{$checkTeamId}";
                 throw \Illuminate\Validation\ValidationException::withMessages([
                     'assigned_team_id' => ["{$teamLabel} already has a job assigned on {$targetDateYmd}. Each team can only have {$maxJobsPerDay} job per day."],
                 ]);
             }
         }
 
-        foreach ([(int) $leadTechId, (int) $assistantTechId] as $tId) {
-            $dailyCount = DB::table('bookings')
-                ->where('booking_id', '!=', $bookingId)
-                ->whereDate('scheduled_date', $targetDateYmd)
-                ->whereNotIn('booking_status', ['Cancelled', 'Pending', 'Payment Incomplete', 'Reschedule Notice'])
-                ->where(function ($q) use ($tId) {
-                    $q->where('lead_technician_id', $tId)
-                        ->orWhere('assistant_technician_id', $tId)
-                        ->orWhere('assigned_tech_id', $tId);
-                })
-                ->count();
+        // Verify NO assigned technician (Lead, Assistant, extra team member, or extra individual tech) is already booked on targetDateYmd
+        $techUsers = DB::table('users')
+            ->whereIn('user_id', $allAssignedTechIds)
+            ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
+            ->keyBy('user_id');
 
-            if ($dailyCount >= $maxJobsPerDay) {
-                $tUser = DB::table('users')->where('user_id', $tId)->first(['given_name', 'middle_name', 'last_name']);
+        foreach ($allAssignedTechIds as $tId) {
+            if (in_array((int) $tId, $dateSummary['assigned_tech_ids'], true)) {
+                $tUser = $techUsers->get($tId);
                 $tName = $tUser ? $this->formatName($tUser->given_name, $tUser->middle_name, $tUser->last_name) : "Technician #{$tId}";
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'lead_technician_id' => ["{$tName} already has a job assigned on {$targetDateYmd}. Each team technician can only be assigned {$maxJobsPerDay} job per day."],
+                    'lead_technician_id' => ["{$tName} already has a job assigned on {$targetDateYmd}. Each technician can only be assigned {$maxJobsPerDay} job per day."],
                 ]);
             }
+        }
+
+        // Build clean structured roster metadata for service_details
+        $formatTechName = function (int $uid) use ($techUsers): string {
+            $u = $techUsers->get($uid);
+            return $u ? $this->formatName($u->given_name, $u->middle_name, $u->last_name) : "Technician #{$uid}";
+        };
+
+        $primaryTeamName = $teamId ? ($teamsById->get($teamId)->team_name ?? null) : null;
+        $assignedTechRoster = [
+            [
+                'user_id' => $leadTechId,
+                'full_name' => $formatTechName($leadTechId),
+                'role' => 'Lead Technician',
+                'team_id' => $teamId,
+                'team_name' => $primaryTeamName,
+            ],
+            [
+                'user_id' => $assistantTechId,
+                'full_name' => $formatTechName($assistantTechId),
+                'role' => 'Assistant Technician',
+                'team_id' => $teamId,
+                'team_name' => $primaryTeamName,
+            ],
+        ];
+
+        $formattedAdditionalTeams = [];
+        foreach ($additionalTeamsPayload as $et) {
+            $formattedMembers = [];
+            foreach ($et['member_ids'] as $mId) {
+                $mName = $formatTechName($mId);
+                $formattedMembers[] = [
+                    'user_id' => $mId,
+                    'full_name' => $mName,
+                ];
+                $assignedTechRoster[] = [
+                    'user_id' => $mId,
+                    'full_name' => $mName,
+                    'role' => 'Additional Team Member',
+                    'team_id' => $et['team_id'],
+                    'team_name' => $et['team_name'],
+                ];
+            }
+            $formattedAdditionalTeams[] = [
+                'team_id' => $et['team_id'],
+                'team_name' => $et['team_name'],
+                'members' => $formattedMembers,
+            ];
+        }
+
+        $formattedAdditionalTechs = [];
+        foreach ($additionalIndividualIds as $extraId) {
+            $eName = $formatTechName($extraId);
+            $formattedAdditionalTechs[] = [
+                'user_id' => $extraId,
+                'full_name' => $eName,
+                'role' => 'Additional Technician',
+            ];
+            $assignedTechRoster[] = [
+                'user_id' => $extraId,
+                'full_name' => $eName,
+                'role' => 'Additional Technician',
+                'team_id' => null,
+                'team_name' => null,
+            ];
         }
 
         unset(
@@ -2418,7 +2765,13 @@ abstract class SuperAdminBaseController extends Controller
             $serviceDetails['job_started_at']
         );
 
-        DB::transaction(function () use ($bookingId, $leadTechId, $assistantTechId, $teamId, $currentUserId, $targetStatus, $serviceDetails, $request) {
+        $serviceDetails['assigned_technicians'] = $assignedTechRoster;
+        $serviceDetails['additional_technicians'] = $formattedAdditionalTechs;
+        $serviceDetails['additional_teams'] = $formattedAdditionalTeams;
+        $serviceDetails['slots_consumed'] = $slotsNeededForThisBooking;
+        $serviceDetails['temp_team_disband'] = $isOddAdditionalCount;
+
+        DB::transaction(function () use ($bookingId, $leadTechId, $assistantTechId, $teamId, $currentUserId, $targetStatus, $serviceDetails, $request, $isOddAdditionalCount, $targetDateYmd) {
             DB::table('bookings')
                 ->where('booking_id', $bookingId)
                 ->update([
@@ -2432,6 +2785,63 @@ abstract class SuperAdminBaseController extends Controller
                     'service_details' => json_encode($serviceDetails),
                     'updated_at' => now(),
                 ]);
+
+            // If this odd addition triggers temporary disband on targetDateYmd, clear formed team links on other bookings on that date only (keeping all assigned technicians intact)
+            if ($isOddAdditionalCount) {
+                $sameDayTeamBookings = DB::table('bookings')
+                    ->where('booking_id', '!=', $bookingId)
+                    ->whereDate('scheduled_date', $targetDateYmd)
+                    ->whereNotIn('booking_status', ['Cancelled', 'Pending', 'Payment Incomplete', 'Reschedule Notice'])
+                    ->where(function ($q) {
+                        $q->whereNotNull('assigned_team_id')
+                            ->orWhere('service_details', 'like', '%"additional_teams":[{%');
+                    })
+                    ->get(['booking_id', 'service_details']);
+
+                foreach ($sameDayTeamBookings as $otherB) {
+                    $otherDetails = ! empty($otherB->service_details)
+                        ? (is_string($otherB->service_details) ? (json_decode($otherB->service_details, true) ?: []) : (array) $otherB->service_details)
+                        : [];
+
+                    if (! empty($otherDetails['additional_teams']) && is_array($otherDetails['additional_teams'])) {
+                        $existingExtra = is_array($otherDetails['additional_technicians'] ?? null)
+                            ? $otherDetails['additional_technicians']
+                            : [];
+                        $existingExtraIds = array_map(fn ($e) => (int) ($e['user_id'] ?? 0), $existingExtra);
+                        foreach ($otherDetails['additional_teams'] as $at) {
+                            foreach (($at['members'] ?? []) as $mem) {
+                                $mUid = (int) ($mem['user_id'] ?? 0);
+                                if ($mUid && ! in_array($mUid, $existingExtraIds, true)) {
+                                    $existingExtra[] = [
+                                        'user_id' => $mUid,
+                                        'full_name' => $mem['full_name'] ?? "Technician #{$mUid}",
+                                        'role' => 'Additional Technician',
+                                    ];
+                                    $existingExtraIds[] = $mUid;
+                                }
+                            }
+                        }
+                        $otherDetails['additional_technicians'] = $existingExtra;
+                        $otherDetails['additional_teams'] = [];
+                    }
+
+                    if (! empty($otherDetails['assigned_technicians']) && is_array($otherDetails['assigned_technicians'])) {
+                        $otherDetails['assigned_technicians'] = array_map(function ($t) {
+                            $t['team_id'] = null;
+                            $t['team_name'] = null;
+                            return $t;
+                        }, $otherDetails['assigned_technicians']);
+                    }
+
+                    DB::table('bookings')
+                        ->where('booking_id', $otherB->booking_id)
+                        ->update([
+                            'assigned_team_id' => null,
+                            'service_details' => json_encode($otherDetails),
+                            'updated_at' => now(),
+                        ]);
+                }
+            }
 
             // Issue Acknowledgement Receipt (AR) for confirmed reservation/reschedule booking fee
             $bookingModel = \App\Models\Booking::find($bookingId);
@@ -2450,28 +2860,39 @@ abstract class SuperAdminBaseController extends Controller
         });
 
         if ($targetStatus === 'Approved') {
-            self::syncAutoStartForTechnicians([(int) $leadTechId, (int) $assistantTechId]);
+            self::syncAutoStartForTechnicians($allAssignedTechIds);
         }
 
-        $leadUser = DB::table('users')->where('user_id', $leadTechId)->first(['given_name', 'middle_name', 'last_name']);
-        $assistantUser = DB::table('users')->where('user_id', $assistantTechId)->first(['given_name', 'middle_name', 'last_name']);
+        $leadName = $formatTechName($leadTechId);
+        $assistantName = $formatTechName($assistantTechId);
+        $extraCount = count($allAssignedTechIds) - 2;
 
-        $leadName = $leadUser ? $this->formatName($leadUser->given_name, $leadUser->middle_name, $leadUser->last_name) : 'Lead';
-        $assistantName = $assistantUser ? $this->formatName($assistantUser->given_name, $assistantUser->middle_name, $assistantUser->last_name) : 'Assistant';
-
-        $desc = sprintf(
-            'Approved booking #%d and assigned team: %s (Lead) & %s (Assistant).',
-            $bookingId,
-            $leadName,
-            $assistantName
-        );
+        $desc = $extraCount > 0
+            ? sprintf(
+                'Approved booking #%d and assigned %d technicians (%s, %s + %d additional; %d slot(s)%s).',
+                $bookingId,
+                count($allAssignedTechIds),
+                $leadName,
+                $assistantName,
+                $extraCount,
+                $slotsNeededForThisBooking,
+                $isOddAdditionalCount ? '; teams temporarily disbanded for ' . $targetDateYmd : ''
+            )
+            : sprintf(
+                'Approved booking #%d and assigned team: %s (Lead) & %s (Assistant).',
+                $bookingId,
+                $leadName,
+                $assistantName
+            );
 
         $this->logActivity($currentUserId, 'APPROVE', $desc);
 
         $updated = $this->bookingsBaseQuery()->where('bookings.booking_id', $bookingId)->first();
 
         return [
-            'message' => 'Booking approved and technicians assigned successfully.',
+            'message' => $isOddAdditionalCount
+                ? "Booking approved with {$slotsNeededForThisBooking} slot(s). Teams are temporarily disbanded on {$targetDateYmd} due to odd technician assignment."
+                : 'Booking approved and technicians assigned successfully.',
             'data' => $this->mapBookings(collect([$updated]))->first(),
         ];
     }
@@ -3710,6 +4131,236 @@ abstract class SuperAdminBaseController extends Controller
      * Synchronize auto-started state in chronological order for all Approved/Dispatched bookings
      * involving the given technician IDs.
      */
+    /**
+     * Extract all assigned technician user IDs for a booking (Lead, Assistant, extra teams, extra individuals).
+     *
+     * @return array<int>
+     */
+    public static function extractAssignedTechnicianIdsFromRow(object $row, ?array $serviceDetails = null): array
+    {
+        $details = $serviceDetails;
+        if ($details === null) {
+            $raw = $row->service_details ?? null;
+            $details = ! empty($raw)
+                ? (is_string($raw) ? (json_decode($raw, true) ?: []) : (is_array($raw) ? $raw : []))
+                : [];
+        }
+
+        $ids = [];
+        foreach (['lead_technician_id', 'assistant_technician_id', 'assigned_tech_id'] as $col) {
+            if (! empty($row->{$col})) {
+                $ids[] = (int) $row->{$col};
+            }
+        }
+
+        foreach (($details['assigned_technicians'] ?? []) as $t) {
+            if (! empty($t['user_id'])) {
+                $ids[] = (int) $t['user_id'];
+            }
+        }
+        foreach (($details['additional_technicians'] ?? []) as $t) {
+            if (! empty($t['user_id'])) {
+                $ids[] = (int) $t['user_id'];
+            }
+        }
+        foreach (($details['additional_teams'] ?? []) as $team) {
+            foreach (($team['members'] ?? []) as $m) {
+                if (! empty($m['user_id'])) {
+                    $ids[] = (int) $m['user_id'];
+                }
+            }
+        }
+
+        return array_values(array_unique(array_filter($ids)));
+    }
+
+    /**
+     * Extract all assigned formed team IDs for a booking (primary team + additional teams).
+     *
+     * @return array<int>
+     */
+    public static function extractAssignedTeamIdsFromRow(object $row, ?array $serviceDetails = null): array
+    {
+        $details = $serviceDetails;
+        if ($details === null) {
+            $raw = $row->service_details ?? null;
+            $details = ! empty($raw)
+                ? (is_string($raw) ? (json_decode($raw, true) ?: []) : (is_array($raw) ? $raw : []))
+                : [];
+        }
+
+        $ids = [];
+        if (! empty($row->assigned_team_id)) {
+            $ids[] = (int) $row->assigned_team_id;
+        }
+        foreach (($details['additional_teams'] ?? []) as $team) {
+            if (! empty($team['team_id'])) {
+                $ids[] = (int) $team['team_id'];
+            }
+        }
+
+        return array_values(array_unique(array_filter($ids)));
+    }
+
+    public static function isOcularBookingRow(object $row, ?array $serviceDetails = null): bool
+    {
+        $details = $serviceDetails;
+        if ($details === null) {
+            $raw = $row->service_details ?? null;
+            $details = ! empty($raw)
+                ? (is_string($raw) ? (json_decode($raw, true) ?: []) : (is_array($raw) ? $raw : []))
+                : [];
+        }
+
+        return ((int) ($row->service_id ?? 0) === 4)
+            || stripos((string) ($row->service_name ?? ''), 'ocular') !== false
+            || ! empty($details['is_ocular_inspection']);
+    }
+
+    /**
+     * Determine whether a standard booking has an odd technician assignment triggering temporary disband for that day.
+     */
+    public static function bookingTriggersTempTeamDisband(object $row, ?array $serviceDetails = null): bool
+    {
+        $details = $serviceDetails;
+        if ($details === null) {
+            $raw = $row->service_details ?? null;
+            $details = ! empty($raw)
+                ? (is_string($raw) ? (json_decode($raw, true) ?: []) : (is_array($raw) ? $raw : []))
+                : [];
+        }
+
+        if (self::isOcularBookingRow($row, $details)) {
+            return false;
+        }
+
+        if (! empty($details['temp_team_disband'])) {
+            return true;
+        }
+
+        $extraIndividualCount = is_array($details['additional_technicians'] ?? null)
+            ? count($details['additional_technicians'])
+            : 0;
+        if ($extraIndividualCount % 2 === 1) {
+            return true;
+        }
+
+        $allIds = self::extractAssignedTechnicianIdsFromRow($row, $details);
+        return count($allIds) >= 3 && (count($allIds) % 2 === 1);
+    }
+
+    /**
+     * Compute slots used, assigned technician/team IDs, and temporary team disband flag for a single date.
+     *
+     * @return array{slots_used:int,fixed_slots:int,standard_assigned_techs_sum:int,assigned_tech_ids:array<int>,assigned_team_ids:array<int>,teams_disbanded:bool}
+     */
+    public static function getDateScheduleSummary(string $dateYmd, ?int $excludeBookingId = null, bool $includePending = false): array
+    {
+        $excludedStatuses = $includePending
+            ? ['Cancelled', 'Reschedule Notice']
+            : ['Cancelled', 'Pending', 'Payment Incomplete', 'Reschedule Notice'];
+
+        $query = DB::table('bookings')
+            ->whereDate('scheduled_date', $dateYmd)
+            ->whereNotIn('booking_status', $excludedStatuses);
+
+        if ($excludeBookingId !== null) {
+            $query->where('booking_id', '!=', $excludeBookingId);
+        }
+
+        $rows = $query->get([
+            'booking_id',
+            'service_id',
+            'booking_status',
+            'lead_technician_id',
+            'assistant_technician_id',
+            'assigned_tech_id',
+            'assigned_team_id',
+            'service_details',
+        ]);
+
+        $fixedSlots = 0;
+        $standardAssignedTechsSum = 0;
+        $assignedTechIds = [];
+        $assignedTeamIds = [];
+        $teamsDisbanded = false;
+
+        foreach ($rows as $r) {
+            $details = ! empty($r->service_details)
+                ? (is_string($r->service_details) ? (json_decode($r->service_details, true) ?: []) : (array) $r->service_details)
+                : [];
+
+            $isApprovedActive = ! in_array($r->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
+            $isOcular = self::isOcularBookingRow($r, $details);
+            $techIds = self::extractAssignedTechnicianIdsFromRow($r, $details);
+            $teamIds = self::extractAssignedTeamIdsFromRow($r, $details);
+
+            if ($isApprovedActive) {
+                $assignedTechIds = array_merge($assignedTechIds, $techIds);
+                $assignedTeamIds = array_merge($assignedTeamIds, $teamIds);
+                if (self::bookingTriggersTempTeamDisband($r, $details)) {
+                    $teamsDisbanded = true;
+                }
+            }
+
+            if ($isOcular || ! $isApprovedActive || empty($techIds)) {
+                $fixedSlots += 1;
+            } else {
+                $standardAssignedTechsSum += max(2, count($techIds));
+            }
+        }
+
+        $slotsUsed = $fixedSlots + (int) ceil($standardAssignedTechsSum / 2);
+
+        return [
+            'slots_used' => $slotsUsed,
+            'fixed_slots' => $fixedSlots,
+            'standard_assigned_techs_sum' => $standardAssignedTechsSum,
+            'assigned_tech_ids' => array_values(array_unique($assignedTechIds)),
+            'assigned_team_ids' => array_values(array_unique($assignedTeamIds)),
+            'teams_disbanded' => $teamsDisbanded,
+        ];
+    }
+
+    /**
+     * Compute active daily slot counts per Y-m-d date (for customer calendar & full_dates calculation).
+     *
+     * @return array<string, int>
+     */
+    public static function computeDailySlotCountsFromRows($rows): array
+    {
+        $fixedByDate = [];
+        $techSumByDate = [];
+
+        foreach ($rows as $b) {
+            if (empty($b->scheduled_date)) {
+                continue;
+            }
+            $ymd = Carbon::parse($b->scheduled_date)->format('Y-m-d');
+            $details = ! empty($b->service_details)
+                ? (is_string($b->service_details) ? (json_decode($b->service_details, true) ?: []) : (array) $b->service_details)
+                : [];
+
+            $isApprovedActive = ! in_array($b->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
+            $isOcular = self::isOcularBookingRow($b, $details);
+            $techIds = self::extractAssignedTechnicianIdsFromRow($b, $details);
+
+            if ($isOcular || ! $isApprovedActive || empty($techIds)) {
+                $fixedByDate[$ymd] = ($fixedByDate[$ymd] ?? 0) + 1;
+            } else {
+                $techSumByDate[$ymd] = ($techSumByDate[$ymd] ?? 0) + max(2, count($techIds));
+            }
+        }
+
+        $allDates = array_unique(array_merge(array_keys($fixedByDate), array_keys($techSumByDate)));
+        $counts = [];
+        foreach ($allDates as $ymd) {
+            $counts[$ymd] = ($fixedByDate[$ymd] ?? 0) + (int) ceil(($techSumByDate[$ymd] ?? 0) / 2);
+        }
+
+        return $counts;
+    }
+
     public static function syncAutoStartForTechnicians(array $technicianIds): void
     {
         $techIds = array_values(array_unique(array_filter(array_map('intval', $technicianIds))));
@@ -3730,6 +4381,11 @@ abstract class SuperAdminBaseController extends Controller
                 $q->whereIn('lead_technician_id', $techIds)
                     ->orWhereIn('assistant_technician_id', $techIds)
                     ->orWhereIn('assigned_tech_id', $techIds);
+
+                foreach ($techIds as $tId) {
+                    $q->orWhere('service_details', 'like', '%"user_id":' . $tId . '%')
+                        ->orWhere('service_details', 'like', '%"user_id": ' . $tId . '%');
+                }
 
                 if (! empty($teamIds)) {
                     $q->orWhere(function ($teamQuery) use ($teamIds) {

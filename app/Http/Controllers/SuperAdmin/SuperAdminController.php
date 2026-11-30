@@ -47,7 +47,7 @@ class SuperAdminController extends SuperAdminBaseController
                 ->whereColumn('quantity_on_hand', '<=', 'reorder_level')
                 ->count(),
             'available_ac_units' => DB::table('ac_units_inventory')->where('status', 'Available')->count(),
-            'announcements' => DB::table('announcements')->count(),
+            'announcements' => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
             'pending_reports' => $pendingReportsCount,
             'unread_customer_chat' => $unreadCustomerChatsCount,
             'pending_business_verifications' => \Illuminate\Support\Facades\Schema::hasColumn('users', 'account_type')

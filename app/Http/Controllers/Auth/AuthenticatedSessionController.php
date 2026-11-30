@@ -15,12 +15,33 @@ class AuthenticatedSessionController extends Controller
 {
     /**
      * Display the login view.
+     * If an authenticated user navigates back to /login (e.g. via browser Back button),
+     * terminate the active session and clear client history so pressing Forward cannot
+     * re-enter the dashboard without re-entering credentials.
      */
-    public function create(): Response
+    public function create(Request $request): Response
     {
+        $status = session('status');
+
+        if (Auth::guard('web')->check()) {
+            if ($user = $request->user()) {
+                $user->update([
+                    'is_online' => false,
+                    'last_seen_at' => now(),
+                ]);
+            }
+
+            Auth::guard('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+            Inertia::clearHistory();
+
+            $status = 'You have been signed out for security. Please enter your email and password to log in again.';
+        }
+
         return Inertia::render('Auth/Login', [
             'canResetPassword' => Route::has('password.request'),
-            'status' => session('status'),
+            'status' => $status,
         ]);
     }
 
@@ -39,6 +60,8 @@ class AuthenticatedSessionController extends Controller
                 'last_seen_at' => now(),
             ]);
         }
+
+        Inertia::clearHistory();
 
         $intended = $this->redirectTo((int) $request->user()->role_id);
 
@@ -76,6 +99,8 @@ class AuthenticatedSessionController extends Controller
         $request->session()->invalidate();
 
         $request->session()->regenerateToken();
+
+        Inertia::clearHistory();
 
         return redirect('/');
     }

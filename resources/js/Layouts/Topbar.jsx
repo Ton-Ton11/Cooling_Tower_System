@@ -193,11 +193,6 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
     }, []);
 
     const user = liveUser || {};
-    const displayName =
-        [user.given_name, user.last_name].filter(Boolean).join(" ") ||
-        user.name ||
-        user.email ||
-        "User";
     const profilePhotoUrl = user.profile_photo_url || null;
     const isHeadTech =
         Boolean(auth.isHeadTechnician) ||
@@ -214,6 +209,16 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
         ![1, 2, 3, 4, 5, 7].includes(Number(user.role_id)) &&
         (Number(user.role_id) === 6 ||
             String(roleLabel).toLowerCase().includes("customer"));
+    const isBusinessCustomer =
+        isCustomer &&
+        (Boolean(user.is_business_account) || user.account_type === "business") &&
+        Boolean(String(user.company_name || "").trim());
+    const displayName = isBusinessCustomer
+        ? String(user.company_name).trim()
+        : [user.given_name, user.last_name].filter(Boolean).join(" ") ||
+          user.name ||
+          user.email ||
+          "User";
     const initials = getInitials(displayName);
 
     // Active popover: null | "messages" | "notifications" | "calendar"
@@ -231,6 +236,7 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
     // Compose Message State (Employees only)
     const [composing, setComposing] = useState(false);
     const [sendingMsg, setSendingMsg] = useState(false);
+    const [clearingMessages, setClearingMessages] = useState(false);
     const [msgForm, setMsgForm] = useState({
         recipient_id: "",
         subject: "",
@@ -348,6 +354,27 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
             if (addToast) addToast(err?.response?.data?.message || "Failed to send message.", "error");
         } finally {
             setSendingMsg(false);
+        }
+    };
+
+    const handleClearMessages = async () => {
+        if (clearingMessages || widgetData.messages.length === 0) return;
+
+        try {
+            setClearingMessages(true);
+            await window.axios.post("/topbar/messages/clear");
+            setWidgetData((prev) => ({
+                ...prev,
+                messages: [],
+                unread_messages_count: 0,
+            }));
+            if (addToast) addToast("Messages inbox cleared.", "success");
+        } catch (err) {
+            if (addToast) {
+                addToast(err?.response?.data?.message || "Failed to clear inbox.", "error");
+            }
+        } finally {
+            setClearingMessages(false);
         }
     };
 
@@ -731,13 +758,26 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
                                 <h3 className="text-sm font-extrabold">Staff Dispatch & Messages</h3>
                                 <p className="text-[11px] text-blue-200">Internal coordination across employee roles</p>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => setComposing(!composing)}
-                                className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition flex items-center gap-1"
-                            >
-                                <span>{composing ? "View Inbox" : "+ New Message"}</span>
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                {!composing && widgetData.messages.length > 0 && (
+                                    <button
+                                        type="button"
+                                        disabled={clearingMessages}
+                                        onClick={handleClearMessages}
+                                        title="Clear all messages from your inbox"
+                                        className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+                                    >
+                                        {clearingMessages ? "Clearing..." : "Clear Inbox"}
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => setComposing(!composing)}
+                                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                >
+                                    <span>{composing ? "View Inbox" : "+ New Message"}</span>
+                                </button>
+                            </div>
                         </div>
 
                         {composing ? (

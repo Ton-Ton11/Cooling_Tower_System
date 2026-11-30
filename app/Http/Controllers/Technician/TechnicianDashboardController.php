@@ -54,7 +54,7 @@ class TechnicianDashboardController extends TechnicianBaseController
                 ->where('technician_id', $userId)
                 ->where('status', 'Checked Out')
                 ->count(),
-            'announcements'        => DB::table('announcements')->count(),
+            'announcements'        => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
         ];
 
         $activeJobs = $this->bookingsBaseQuery()

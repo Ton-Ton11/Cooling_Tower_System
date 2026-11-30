@@ -1361,6 +1361,8 @@ function SalesRecords({ addToast, endpoints }) {
                             <option value="GCash">GCash</option>
                             <option value="Bank Transfer">Bank Transfer</option>
                             <option value="Credit Card">Credit Card</option>
+                            <option value="Free Service">Free Service</option>
+                            <option value="Cancelled">Cancelled</option>
                         </select>
                         <select
                             className="input-field"
@@ -1371,6 +1373,8 @@ function SalesRecords({ addToast, endpoints }) {
                             <option value="All">All Statuses</option>
                             <option value="Paid">Paid</option>
                             <option value="Pending">Pending</option>
+                            <option value="Free">Free</option>
+                            <option value="Cancelled">Cancelled</option>
                         </select>
                         {(searchQuery ||
                             methodFilter !== "All" ||
@@ -1649,7 +1653,11 @@ function SalesRecords({ addToast, endpoints }) {
                                                                     border: "1px solid #FECACA",
                                                                 }}
                                                             >
-                                                                Cancelled • Forfeited Booking Fee
+                                                                {record.is_ocular_inspection || record.is_free_booking_fee
+                                                                    ? "Cancelled • Ocular Inspection"
+                                                                    : record.is_forfeited_booking_fee
+                                                                    ? "Cancelled • Forfeited Booking Fee"
+                                                                    : "Cancelled"}
                                                             </span>
                                                         )}
                                                     </div>
@@ -1736,9 +1744,15 @@ function SalesRecords({ addToast, endpoints }) {
                                                         )}
                                                     </td>
                                                     <td style={{ padding: "10px 12px", fontSize: 12, fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}>
-                                                        {record.booking_fee !== null && record.booking_fee !== undefined
-                                                            ? formatCurrency(record.booking_fee)
-                                                            : formatCurrency(300)}
+                                                        {record.is_ocular_inspection || record.is_free_booking_fee || Number(record.booking_fee) === 0 ? (
+                                                            <span style={{ color: "#15803D", fontWeight: 700 }}>
+                                                                Free
+                                                            </span>
+                                                        ) : record.booking_fee !== null && record.booking_fee !== undefined ? (
+                                                            formatCurrency(record.booking_fee)
+                                                        ) : (
+                                                            formatCurrency(300)
+                                                        )}
                                                     </td>
                                                     <td style={{ padding: "10px 12px", fontSize: 12, fontWeight: 600, color: "#0F172A", whiteSpace: "nowrap" }}>
                                                         {Number(record.base_price) > 0
@@ -1903,16 +1917,18 @@ function SalesRecords({ addToast, endpoints }) {
                                             >
                                                 <div
                                                     style={{
-                                                        fontWeight: 600,
-                                                        color: "#334155",
-                                                        marginBottom: 2,
+                                                        fontWeight: record.payment_method === "Cancelled" ? 700 : 600,
+                                                        color: record.payment_method === "Cancelled" ? "#DC2626" : "#334155",
+                                                        marginBottom: record.payment_status && record.payment_status !== record.payment_method ? 2 : 0,
                                                     }}
                                                 >
                                                     {record.payment_method || "—"}
                                                 </div>
-                                                <StatusBadge
-                                                    status={record.payment_status}
-                                                />
+                                                {record.payment_status && record.payment_status !== record.payment_method && (
+                                                    <StatusBadge
+                                                        status={record.payment_status}
+                                                    />
+                                                )}
                                             </td>
 
                                             {/* Managed By */}
@@ -2441,12 +2457,14 @@ function SalesRecords({ addToast, endpoints }) {
                                     }}
                                 >
                                     <div style={{ fontSize: 10, color: "#64748B", fontWeight: 600 }}>
-                                        {selectedRecord.is_forfeited_booking_fee || selectedRecord.booking_status === "Cancelled"
+                                        {selectedRecord.is_forfeited_booking_fee && !selectedRecord.is_ocular_inspection && !selectedRecord.is_free_booking_fee
                                             ? "Forfeited Booking Fee"
                                             : "Booking Fee"}
                                     </div>
-                                    <div style={{ fontSize: 13, fontWeight: 700, color: selectedRecord.is_forfeited_booking_fee ? "#DC2626" : "#475569", marginTop: 2 }}>
-                                        {formatCurrency(selectedRecord.booking_fee || 0)}
+                                    <div style={{ fontSize: 13, fontWeight: 700, color: selectedRecord.is_forfeited_booking_fee ? "#DC2626" : (selectedRecord.is_ocular_inspection || selectedRecord.is_free_booking_fee ? "#15803D" : "#475569"), marginTop: 2 }}>
+                                        {selectedRecord.is_ocular_inspection || selectedRecord.is_free_booking_fee || Number(selectedRecord.booking_fee) === 0
+                                            ? "Free"
+                                            : formatCurrency(selectedRecord.booking_fee || 0)}
                                     </div>
                                 </div>
                                 <div

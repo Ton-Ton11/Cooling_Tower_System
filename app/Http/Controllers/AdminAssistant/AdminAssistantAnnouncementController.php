@@ -13,10 +13,11 @@ class AdminAssistantAnnouncementController extends AdminAssistantBaseController
     {
         $this->authorizeRole($request);
 
+        $rows = $this->announcementsBaseQuery()->orderByDesc('announcements.created_at')->get();
+        \App\Services\AnnouncementReadService::markAsRead((int) $request->user()->user_id, $rows->pluck('id'));
+
         return response()->json([
-            'data' => $this->mapAnnouncements(
-                $this->announcementsBaseQuery()->orderByDesc('announcements.created_at')->get()
-            ),
+            'data' => $this->mapAnnouncements($rows),
         ]);
     }
 
@@ -39,6 +40,8 @@ class AdminAssistantAnnouncementController extends AdminAssistantBaseController
             'created_at'     => now(),
             'updated_at'     => now(),
         ]);
+
+        \App\Services\AnnouncementReadService::markAsRead((int) $request->user()->user_id, [$id]);
 
         $this->logActivity((int) $request->user()->user_id, 'ANNOUNCE', sprintf('Posted announcement "%s".', $validated['title']));
 

@@ -14,8 +14,15 @@ import {
     CheckCircle2,
     User as UserIcon,
     Sparkles,
+    Building2,
+    Briefcase,
+    FileText,
+    ExternalLink,
+    Clock,
+    AlertTriangle,
+    Upload,
 } from "lucide-react";
-import { getInitials } from "../../utils/superAdmin";
+import { formatStorageUrl, getInitials } from "../../utils/superAdmin";
 import GeospatialAddressAutocomplete from "../../Components/GeospatialAddressAutocomplete";
 import logo from "../../../imports/cooling_tower_airconditioning_services_logo-1.jpg";
 
@@ -33,6 +40,17 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
             user_id: authUser.user_id,
             role_id: authUser.role_id,
             is_head_technician: authUser.is_head_technician,
+            account_type: authUser.account_type || "individual",
+            is_business_account: Boolean(authUser.is_business_account || authUser.account_type === "business"),
+            is_business_verified: Boolean(authUser.is_business_verified),
+            company_name: authUser.company_name || "",
+            representative_role: authUser.representative_role || "",
+            tin: authUser.tin || "",
+            business_permit_path: authUser.business_permit_path || "",
+            business_permit_url: authUser.business_permit_url || null,
+            verification_status: authUser.verification_status || "approved",
+            verification_rejection_reason: authUser.verification_rejection_reason || "",
+            verified_at: authUser.verified_at || "",
             given_name: authUser.given_name || "",
             middle_name: authUser.middle_name || "",
             last_name: authUser.last_name || "",
@@ -73,6 +91,18 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
     const [photoPreview, setPhotoPreview] = useState(null);
     const [formErrors, setFormErrors] = useState({});
 
+    const [bizForm, setBizForm] = useState({
+        company_name: profileData.user.company_name || "",
+        tin: profileData.user.tin || "",
+        given_name: profileData.user.given_name || "",
+        last_name: profileData.user.last_name || "",
+        representative_role: profileData.user.representative_role || "",
+        address: profileData.user.address || "",
+    });
+    const [selectedBizFile, setSelectedBizFile] = useState(null);
+    const [savingBusiness, setSavingBusiness] = useState(false);
+    const [bizErrors, setBizErrors] = useState({});
+
     const [passwordForm, setPasswordForm] = useState({
         current_password: "",
         password: "",
@@ -82,6 +112,7 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
     const [showPasswords, setShowPasswords] = useState(false);
 
     const fileInputRef = useRef(null);
+    const bizFileInputRef = useRef(null);
 
     const notify = (msg, type = "success") => {
         if (addToast) {
@@ -106,6 +137,14 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
             contact_number: payload.user.contact_number || "",
             address: payload.user.address || "",
             email: payload.user.email || "",
+        });
+        setBizForm({
+            company_name: payload.user.company_name || "",
+            tin: payload.user.tin || "",
+            given_name: payload.user.given_name || "",
+            last_name: payload.user.last_name || "",
+            representative_role: payload.user.representative_role || "",
+            address: payload.user.address || "",
         });
         window.dispatchEvent(new CustomEvent("profile-updated", { detail: payload.user }));
     };
@@ -245,6 +284,61 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
         }
     };
 
+    const handleBusinessFileSelect = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (file.size > 5 * 1024 * 1024) {
+            notify("Please choose a document smaller than 5 MB.", "error");
+            return;
+        }
+
+        setSelectedBizFile(file);
+    };
+
+    const handleBusinessSubmit = async (e) => {
+        if (e) e.preventDefault();
+        setBizErrors({});
+        setSavingBusiness(true);
+
+        try {
+            const fd = new FormData();
+            fd.append("company_name", bizForm.company_name || "");
+            fd.append("tin", bizForm.tin || "");
+            fd.append("given_name", bizForm.given_name || "");
+            fd.append("last_name", bizForm.last_name || "");
+            fd.append("representative_role", bizForm.representative_role || "");
+            fd.append("address", bizForm.address || "");
+
+            if (selectedBizFile) {
+                fd.append("business_permit", selectedBizFile);
+            }
+
+            const { data } = await window.axios.post("/profile/business", fd, {
+                headers: {
+                    Accept: "application/json",
+                    "Content-Type": "multipart/form-data",
+                },
+            });
+
+            syncFromPayload(data);
+            setSelectedBizFile(null);
+            if (bizFileInputRef.current) {
+                bizFileInputRef.current.value = "";
+            }
+            notify(data.message || "Business details updated successfully!", "success");
+        } catch (err) {
+            const validationErrors = err?.response?.data?.errors || {};
+            setBizErrors(validationErrors);
+            notify(
+                err?.response?.data?.message || "Could not update business details. Please check your inputs.",
+                "error",
+            );
+        } finally {
+            setSavingBusiness(false);
+        }
+    };
+
     const handlePasswordSubmit = async (e) => {
         e.preventDefault();
         setPasswordErrors({});
@@ -274,7 +368,7 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
 
     const displayUser = profileData.user || {};
     const roleId = Number(displayUser.role_id ?? authUser?.role_id ?? 0);
-    const isCustomer = roleId === 2 || Boolean(auth.isCustomer);
+    const isCustomer = roleId === 6 || Boolean(auth.isCustomer);
     const isEmployee = !isCustomer;
     const roleMeta = profileData.role_meta || {};
     // Display Given Name and Last Name only in the user profile as requested
@@ -284,7 +378,21 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
             .join(" ") ||
         displayUser.name ||
         "User";
-    const initials = getInitials(fullName);
+    const isBusinessCustomer =
+        isCustomer &&
+        (Boolean(displayUser.is_business_account) || displayUser.account_type === "business");
+    const businessName = String(displayUser.company_name || "").trim();
+    const primaryDisplayName =
+        isBusinessCustomer && businessName ? businessName : fullName;
+    const verificationStatus = String(
+        displayUser.verification_status || "approved",
+    ).toLowerCase();
+    const isBizApproved = verificationStatus === "approved";
+    const isBizRejected = verificationStatus === "rejected";
+    const permitHref = formatStorageUrl(
+        displayUser.business_permit_url || displayUser.business_permit_path,
+    );
+    const initials = getInitials(primaryDisplayName);
     const activeAvatarUrl = photoPreview || displayUser.profile_photo_url || null;
 
     const inputBaseClass =
@@ -381,12 +489,54 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
 
                                 {/* Name & Role Badge */}
                                 <h2 className="mt-3.5 text-xl font-bold font-display text-[#10213F]">
-                                    {fullName}
+                                    {primaryDisplayName}
                                 </h2>
 
-                                <div className="mt-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EAF2FF] border border-[#C7DDFD] text-[#2563EB] text-xs font-semibold">
-                                    <span className="size-1.5 rounded-full bg-[#2563EB]" />
-                                    <span>{roleMeta.role_label}</span>
+                                {isBusinessCustomer && (
+                                    <p className="mt-1 text-xs font-medium text-[#64748B]">
+                                        Rep: <span className="font-semibold text-[#172B4D]">{fullName}</span>
+                                        {displayUser.representative_role ? ` (${displayUser.representative_role})` : ""}
+                                    </p>
+                                )}
+
+                                <div className="mt-2 flex items-center justify-center gap-1.5 flex-wrap">
+                                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EAF2FF] border border-[#C7DDFD] text-[#2563EB] text-xs font-semibold">
+                                        {isBusinessCustomer ? (
+                                            <Building2 className="size-3.5 text-[#2563EB]" />
+                                        ) : (
+                                            <span className="size-1.5 rounded-full bg-[#2563EB]" />
+                                        )}
+                                        <span>
+                                            {isBusinessCustomer ? "Business Customer" : roleMeta.role_label}
+                                        </span>
+                                    </div>
+
+                                    {isBusinessCustomer && (
+                                        <span
+                                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                                                isBizApproved
+                                                    ? "bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D]"
+                                                    : isBizRejected
+                                                    ? "bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]"
+                                                    : "bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]"
+                                            }`}
+                                        >
+                                            {isBizApproved ? (
+                                                <ShieldCheck className="size-3" />
+                                            ) : isBizRejected ? (
+                                                <AlertTriangle className="size-3" />
+                                            ) : (
+                                                <Clock className="size-3" />
+                                            )}
+                                            <span>
+                                                {isBizApproved
+                                                    ? "Verified"
+                                                    : isBizRejected
+                                                    ? "Invalid Details"
+                                                    : "Pending Review"}
+                                            </span>
+                                        </span>
+                                    )}
                                 </div>
 
                                 {/* Profile Photo Attachment Actions */}
@@ -431,13 +581,29 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
 
                             {/* Contact & Identity Summary */}
                             <div className="mt-6 pt-5 border-t border-[#E2E8F0] space-y-3 text-xs">
+                                {isBusinessCustomer && (
+                                    <div className="flex items-start gap-3">
+                                        <div className="size-8 rounded-lg bg-[#EAF2FF] border border-[#C7DDFD] text-[#2563EB] flex items-center justify-center shrink-0">
+                                            <Building2 className="size-4" />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <span className="text-[11px] font-semibold text-[#64748B] block">
+                                                Company TIN
+                                            </span>
+                                            <span className="font-mono font-semibold text-[#172B4D]">
+                                                {displayUser.tin || "Not provided"}
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div className="flex items-start gap-3">
                                     <div className="size-8 rounded-lg bg-[#EAF2FF] border border-[#C7DDFD] text-[#2563EB] flex items-center justify-center shrink-0">
                                         <Mail className="size-4" />
                                     </div>
                                     <div className="min-w-0">
                                         <span className="text-[11px] font-semibold text-[#64748B] block">
-                                            Email Address
+                                            {isBusinessCustomer ? "Corporate Email" : "Email Address"}
                                         </span>
                                         <span className="font-semibold text-[#172B4D] break-all">
                                             {displayUser.email || "Not set"}
@@ -465,7 +631,7 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
                                     </div>
                                     <div>
                                         <span className="text-[11px] font-semibold text-[#64748B] block">
-                                            Registered Address
+                                            {isBusinessCustomer ? "Business Address" : "Registered Address"}
                                         </span>
                                         <span className="font-semibold text-[#172B4D] leading-snug block">
                                             {displayUser.address || "No address on file"}
@@ -474,15 +640,47 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
                                 </div>
 
                                 <div className="flex items-start gap-3">
-                                    <div className="size-8 rounded-lg bg-[#ECFDF5] border border-[#BBF7D0] text-[#16A34A] flex items-center justify-center shrink-0">
-                                        <CheckCircle2 className="size-4" />
+                                    <div
+                                        className={`size-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                                            isBusinessCustomer
+                                                ? isBizApproved
+                                                    ? "bg-[#ECFDF5] border-[#BBF7D0] text-[#16A34A]"
+                                                    : isBizRejected
+                                                    ? "bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]"
+                                                    : "bg-[#FFFBEB] border-[#FDE68A] text-[#D97706]"
+                                                : "bg-[#ECFDF5] border-[#BBF7D0] text-[#16A34A]"
+                                        }`}
+                                    >
+                                        {isBusinessCustomer && isBizRejected ? (
+                                            <AlertTriangle className="size-4" />
+                                        ) : isBusinessCustomer && !isBizApproved ? (
+                                            <Clock className="size-4" />
+                                        ) : (
+                                            <CheckCircle2 className="size-4" />
+                                        )}
                                     </div>
                                     <div>
                                         <span className="text-[11px] font-semibold text-[#64748B] block">
                                             Account Status
                                         </span>
-                                        <span className="font-semibold text-[#15803D]">
-                                            Active & Verified ({displayUser.sex || "Standard"})
+                                        <span
+                                            className={`font-semibold ${
+                                                isBusinessCustomer
+                                                    ? isBizApproved
+                                                        ? "text-[#15803D]"
+                                                        : isBizRejected
+                                                        ? "text-[#DC2626]"
+                                                        : "text-[#B45309]"
+                                                    : "text-[#15803D]"
+                                            }`}
+                                        >
+                                            {isBusinessCustomer
+                                                ? isBizApproved
+                                                    ? `Verified Business${displayUser.verified_at ? ` (${displayUser.verified_at})` : ""}`
+                                                    : isBizRejected
+                                                    ? "Action Required (Invalid Details)"
+                                                    : "Pending Verification"
+                                                : `Active & Verified (${displayUser.sex || "Standard"})`}
                                         </span>
                                     </div>
                                 </div>
@@ -520,6 +718,276 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
                     RIGHT COLUMN (8 COLS): PROFILE SETTINGS & PASSWORD SECURITY
                 ────────────────────────────────────────────────────────────── */}
                 <div className="lg:col-span-8 space-y-6">
+                    {/* CARD 0: BUSINESS DETAILS (BUSINESS / CORPORATE CUSTOMERS ONLY) */}
+                    {isBusinessCustomer && (
+                        <div className="bg-white rounded-xl p-6 sm:p-8 border border-[#E2E8F0] shadow-xs space-y-5">
+                            <div className="pb-4 border-b border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#2563EB] bg-[#EAF2FF] border border-[#C7DDFD] px-3 py-1 rounded-full mb-2">
+                                        <Building2 className="size-3.5 text-[#2563EB]" />
+                                        <span>Business Account</span>
+                                    </div>
+                                    <h3 className="text-xl font-bold font-display text-[#10213F]">
+                                        Business Details
+                                    </h3>
+                                    <p className="text-xs text-[#64748B] mt-0.5">
+                                        Registered company credentials and corporate verification status.
+                                    </p>
+                                </div>
+
+                                <span
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold self-start sm:self-center shrink-0 ${
+                                        isBizApproved
+                                            ? "bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D]"
+                                            : isBizRejected
+                                            ? "bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]"
+                                            : "bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]"
+                                    }`}
+                                >
+                                    {isBizApproved ? (
+                                        <ShieldCheck className="size-3.5" />
+                                    ) : isBizRejected ? (
+                                        <AlertTriangle className="size-3.5" />
+                                    ) : (
+                                        <Clock className="size-3.5" />
+                                    )}
+                                    <span>
+                                        {isBizApproved
+                                            ? "Verified Business"
+                                            : isBizRejected
+                                            ? "Marked Invalid"
+                                            : "Pending Verification"}
+                                    </span>
+                                </span>
+                            </div>
+
+                            {isBizRejected && displayUser.verification_rejection_reason && (
+                                <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2.5">
+                                    <AlertTriangle className="size-4 text-[#DC2626] shrink-0 mt-0.5" />
+                                    <div>
+                                        <span className="font-semibold block">Verification Note</span>
+                                        <p className="text-[#DC2626] mt-0.5">
+                                            {displayUser.verification_rejection_reason}
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
+
+                            <form onSubmit={handleBusinessSubmit} className="space-y-4">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                    <div className="space-y-1.5">
+                                        <label
+                                            className="text-xs font-semibold text-slate-700"
+                                            htmlFor="biz_company_name"
+                                        >
+                                            Company / Business Name
+                                        </label>
+                                        <input
+                                            id="biz_company_name"
+                                            type="text"
+                                            required
+                                            value={bizForm.company_name}
+                                            onChange={(e) =>
+                                                setBizForm({ ...bizForm, company_name: e.target.value })
+                                            }
+                                            placeholder="Enter registered company name"
+                                            className={inputBaseClass}
+                                        />
+                                        {bizErrors.company_name && (
+                                            <p className="text-xs text-red-600">{bizErrors.company_name[0]}</p>
+                                        )}
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label
+                                            className="text-xs font-semibold text-slate-700"
+                                            htmlFor="biz_tin"
+                                        >
+                                            Tax Identification Number (TIN)
+                                        </label>
+                                        <input
+                                            id="biz_tin"
+                                            type="text"
+                                            required
+                                            value={bizForm.tin}
+                                            onChange={(e) =>
+                                                setBizForm({ ...bizForm, tin: e.target.value })
+                                            }
+                                            placeholder="XXX-XXX-XXX or XXX-XXX-XXX-XXX"
+                                            className={`${inputBaseClass} font-mono`}
+                                        />
+                                        {bizErrors.tin && (
+                                            <p className="text-xs text-red-600">{bizErrors.tin[0]}</p>
+                                        )}
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-semibold text-slate-700">
+                                            Authorized Representative
+                                        </label>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <input
+                                                id="biz_given_name"
+                                                type="text"
+                                                required
+                                                value={bizForm.given_name}
+                                                onChange={(e) =>
+                                                    setBizForm({ ...bizForm, given_name: e.target.value })
+                                                }
+                                                placeholder="Given Name"
+                                                className={inputBaseClass}
+                                            />
+                                            <input
+                                                id="biz_last_name"
+                                                type="text"
+                                                required
+                                                value={bizForm.last_name}
+                                                onChange={(e) =>
+                                                    setBizForm({ ...bizForm, last_name: e.target.value })
+                                                }
+                                                placeholder="Last Name"
+                                                className={inputBaseClass}
+                                            />
+                                        </div>
+                                        {(bizErrors.given_name || bizErrors.last_name) && (
+                                            <p className="text-xs text-red-600">
+                                                {bizErrors.given_name?.[0] || bizErrors.last_name?.[0]}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label
+                                            className="text-xs font-semibold text-slate-700"
+                                            htmlFor="biz_rep_role"
+                                        >
+                                            Representative Role / Position
+                                        </label>
+                                        <div className="relative">
+                                            <Briefcase className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+                                            <input
+                                                id="biz_rep_role"
+                                                type="text"
+                                                required
+                                                value={bizForm.representative_role}
+                                                onChange={(e) =>
+                                                    setBizForm({
+                                                        ...bizForm,
+                                                        representative_role: e.target.value,
+                                                    })
+                                                }
+                                                placeholder="e.g., Operations Manager, Owner"
+                                                className={iconInputClass}
+                                            />
+                                        </div>
+                                        {bizErrors.representative_role && (
+                                            <p className="text-xs text-red-600">
+                                                {bizErrors.representative_role[0]}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <label
+                                        className="text-xs font-semibold text-slate-700"
+                                        htmlFor="biz_address"
+                                    >
+                                        Registered Business Address
+                                    </label>
+                                    <GeospatialAddressAutocomplete
+                                        id="biz_address"
+                                        value={bizForm.address}
+                                        allowOutsideSave={true}
+                                        isEmployee={false}
+                                        showAlerts={false}
+                                        showNotice={false}
+                                        placeholder="Search street, barangay, or city..."
+                                        onChange={(val) => setBizForm({ ...bizForm, address: val })}
+                                        error={bizErrors.address ? bizErrors.address[0] : ""}
+                                    />
+                                </div>
+
+                                <div className="p-3.5 rounded-lg bg-[#F4F7FB] border border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] block">
+                                            Business Proof (DTI / SEC / Mayor&apos;s Permit)
+                                        </span>
+                                        <span className="text-xs font-medium text-[#172B4D] mt-0.5 block truncate">
+                                            {selectedBizFile
+                                                ? `Selected: ${selectedBizFile.name}`
+                                                : permitHref
+                                                ? "Submitted registration document on file"
+                                                : "No document uploaded"}
+                                        </span>
+                                        {bizErrors.business_permit && (
+                                            <p className="text-xs text-red-600 mt-1">
+                                                {bizErrors.business_permit[0]}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                                        {permitHref && (
+                                            <a
+                                                href={permitHref}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAF2FF] hover:bg-[#DBEAFE] border border-[#C7DDFD] text-[#1D4ED8] text-xs font-semibold transition"
+                                            >
+                                                <FileText className="size-3.5" />
+                                                <span>View Proof</span>
+                                                <ExternalLink className="size-3" />
+                                            </a>
+                                        )}
+
+                                        <input
+                                            ref={bizFileInputRef}
+                                            type="file"
+                                            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                                            onChange={handleBusinessFileSelect}
+                                            className="hidden"
+                                        />
+
+                                        <button
+                                            type="button"
+                                            onClick={() => bizFileInputRef.current?.click()}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#EAF2FF] border border-[#E2E8F0] hover:border-[#C7DDFD] text-[#172B4D] hover:text-[#2563EB] text-xs font-semibold transition cursor-pointer"
+                                        >
+                                            <Upload className="size-3.5 text-[#2563EB]" />
+                                            <span>Update</span>
+                                        </button>
+
+                                        {selectedBizFile && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSelectedBizFile(null);
+                                                    if (bizFileInputRef.current) {
+                                                        bizFileInputRef.current.value = "";
+                                                    }
+                                                }}
+                                                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626] text-xs font-semibold transition cursor-pointer"
+                                            >
+                                                Cancel
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="pt-2 flex items-center justify-end gap-3">
+                                    <button
+                                        type="submit"
+                                        disabled={savingBusiness}
+                                        className="px-6 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-xs transition disabled:opacity-60 cursor-pointer"
+                                    >
+                                        {savingBusiness ? "Saving Changes..." : "Save Changes"}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
+
                     {/* CARD 1: PERSONAL INFORMATION & CONTACT SETTINGS */}
                     <div className="bg-white rounded-xl p-6 sm:p-8 border border-[#E2E8F0] shadow-xs">
                         <div className="mb-6 pb-4 border-b border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -529,10 +997,14 @@ export default function UserProfileSettings({ addToast, initialPayload = null })
                                     <span>Profile Details</span>
                                 </div>
                                 <h3 className="text-xl font-bold font-display text-[#10213F]">
-                                    Personal & Contact Information
+                                    {isBusinessCustomer
+                                        ? "Representative & Contact Information"
+                                        : "Personal & Contact Information"}
                                 </h3>
                                 <p className="text-xs text-[#64748B] mt-0.5">
-                                    Keep your name, contact number, and service address up to date.
+                                    {isBusinessCustomer
+                                        ? "Keep your representative name, contact number, and service address up to date."
+                                        : "Keep your name, contact number, and service address up to date."}
                                 </p>
                             </div>
                             {loading && (

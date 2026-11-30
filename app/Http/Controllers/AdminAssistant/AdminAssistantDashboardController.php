@@ -29,7 +29,7 @@ class AdminAssistantDashboardController extends AdminAssistantBaseController
             'total_staff'       => $activeStaffUsers->count(),
             'available_ac_units' => DB::table('ac_units_inventory')->where('status', 'Available')->count(),
             'total_ac_units'    => DB::table('ac_units_inventory')->count(),
-            'announcements'     => DB::table('announcements')->count(),
+            'announcements'     => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
             'pending_business_verifications' => \Illuminate\Support\Facades\Schema::hasColumn('users', 'account_type')
                 ? DB::table('users')->where('role_id', 6)->where('account_type', 'business')->where('verification_status', 'pending')->count()
                 : 0,

@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use Illuminate\Http\Request;
+use Inertia\Inertia;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -29,6 +30,10 @@ class HandleInertiaRequests extends Middleware
      */
     public function share(Request $request): array
     {
+        if ($request->isSecure() || in_array($request->getHost(), ['localhost', '127.0.0.1', '::1'], true)) {
+            Inertia::encryptHistory();
+        }
+
         $user = $request->user();
 
         if ($user) {
@@ -37,6 +42,7 @@ class HandleInertiaRequests extends Middleware
 
         return [
             ...parent::share($request),
+            'csrf_token' => csrf_token(),
             'auth' => [
                 'user' => $user,
                 'role_id' => $user?->role_id ?? null,

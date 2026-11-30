@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Modal from "../../Components/Modal";
 import {
     ANNOUNCEMENT_ROLE_OPTIONS,
@@ -35,6 +35,11 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
         target_role: "All Staff",
     });
 
+    const onDataChangedRef = useRef(onDataChanged);
+    useEffect(() => {
+        onDataChangedRef.current = onDataChanged;
+    }, [onDataChanged]);
+
     const fetchAnnouncements = useCallback(
         async (showLoader = true) => {
             if (showLoader) {
@@ -46,6 +51,7 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                     ep.announcements,
                 );
                 setAnnouncements(Array.isArray(data?.data) ? data.data : []);
+                onDataChangedRef.current?.();
             } catch (error) {
                 addToast(
                     extractErrorMessage(
@@ -58,7 +64,7 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                 setLoading(false);
             }
         },
-        [addToast],
+        [addToast, ep.announcements],
     );
 
     useEffect(() => {

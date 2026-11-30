@@ -459,8 +459,22 @@ export function getDateSlotInfo(dateYmd, scheduleConfig = null, excludeBookingId
         const filtered = excludeBookingId
             ? bookingsOnDate.filter((b) => Number(b.booking_id) !== Number(excludeBookingId))
             : bookingsOnDate;
-        occupiedSlots = filtered.length;
         bookedTimes = filtered.map((b) => b.time).filter(Boolean);
+
+        if (!excludeBookingId && scheduleConfig?.daily_slot_counts && scheduleConfig.daily_slot_counts[ymd] !== undefined) {
+            occupiedSlots = Number(scheduleConfig.daily_slot_counts[ymd]) || 0;
+        } else {
+            let fixedSlots = 0;
+            let standardTechSum = 0;
+            filtered.forEach((b) => {
+                if (typeof b.assigned_tech_count === "number" && !b.is_fixed_slot && b.assigned_tech_count > 0) {
+                    standardTechSum += Math.max(2, b.assigned_tech_count);
+                } else {
+                    fixedSlots += Number(b.slots_consumed) || 1;
+                }
+            });
+            occupiedSlots = fixedSlots + Math.ceil(standardTechSum / 2);
+        }
     } else if (scheduleConfig?.daily_slot_counts && scheduleConfig.daily_slot_counts[ymd] !== undefined) {
         occupiedSlots = Number(scheduleConfig.daily_slot_counts[ymd]) || 0;
     }

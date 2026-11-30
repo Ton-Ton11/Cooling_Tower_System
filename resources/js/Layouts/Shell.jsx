@@ -105,6 +105,24 @@ function Shell() {
         refreshDashboardData(true);
     }, [refreshDashboardData]);
 
+    useEffect(() => {
+        const intervalId = setInterval(() => {
+            if (document.visibilityState === "visible") {
+                refreshDashboardData(false, false);
+            }
+        }, 30000);
+        const onVisible = () => {
+            if (document.visibilityState === "visible") {
+                refreshDashboardData(false, false);
+            }
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => {
+            clearInterval(intervalId);
+            document.removeEventListener("visibilitychange", onVisible);
+        };
+    }, [refreshDashboardData]);
+
     const onNavigate = useCallback(
         (page) => {
             setActivePage(page);

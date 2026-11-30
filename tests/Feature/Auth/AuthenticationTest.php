@@ -51,4 +51,33 @@ class AuthenticationTest extends TestCase
         $this->assertGuest();
         $response->assertRedirect('/');
     }
+
+    public function test_navigating_back_to_login_signs_out_authenticated_user_and_blocks_forward_to_dashboard(): void
+    {
+        $user = User::factory()->create(['role_id' => 3]);
+
+        $loginPage = $this->actingAs($user)->get('/login');
+
+        $loginPage->assertStatus(200);
+        $this->assertGuest();
+        $this->assertStringContainsString('no-store', (string) $loginPage->headers->get('Cache-Control'));
+
+        // Simulating clicking browser Forward arrow back to the dashboard
+        $forwardResponse = $this->get('/admin-assistant/dashboard');
+        $forwardResponse->assertRedirect('/login');
+    }
+
+    public function test_navigating_back_to_landing_page_signs_out_authenticated_user_and_blocks_forward_to_dashboard(): void
+    {
+        $user = User::factory()->create(['role_id' => 3]);
+
+        $landing = $this->actingAs($user)->get('/');
+
+        $landing->assertStatus(200);
+        $this->assertGuest();
+        $this->assertStringContainsString('no-store', (string) $landing->headers->get('Cache-Control'));
+
+        $forwardResponse = $this->get('/admin-assistant/dashboard');
+        $forwardResponse->assertRedirect('/login');
+    }
 }

@@ -7,6 +7,7 @@ use App\Models\ServiceForecast;
 use App\Models\TechnicianCertification;
 use App\Models\ToolChecklist;
 use App\Models\User;
+use App\Services\BusinessVerificationService;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -114,6 +115,74 @@ class ProfileController extends Controller
         }
 
         return Redirect::back()->with('status', 'profile-updated');
+    }
+
+    /**
+     * Update business customer details and optional business proof document.
+     */
+    public function updateBusinessDetails(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user->isBusinessCustomer()) {
+            abort(403, 'Only business accounts can update business details.');
+        }
+
+        if ($request->filled('tin')) {
+            $request->merge([
+                'tin' => BusinessVerificationService::normalizeTin((string) $request->input('tin')),
+            ]);
+        }
+
+        $validated = $request->validate([
+            'company_name' => ['required', 'string', 'max:255'],
+            'tin' => [
+                'required',
+                'string',
+                'max:50',
+                'regex:/^\d{3}-\d{3}-\d{3}(-\d{3})?$/',
+                Rule::unique('users', 'tin')->ignore($user->user_id, 'user_id'),
+            ],
+            'given_name' => ['required', 'string', 'max:120'],
+            'last_name' => ['required', 'string', 'max:120'],
+            'representative_role' => ['required', 'string', 'max:150'],
+            'address' => ['required', 'string', 'max:1000'],
+            'business_permit' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+        ], [
+            'tin.regex' => 'Please enter a valid 9-digit or 12-digit TIN formatted as XXX-XXX-XXX or XXX-XXX-XXX-XXX.',
+            'tin.unique' => 'This Tax Identification Number (TIN) is already registered to another business account.',
+            'business_permit.max' => 'The uploaded business proof must not exceed 5MB.',
+            'business_permit.mimes' => 'The business proof must be a valid PDF, JPG, JPEG, or PNG document.',
+        ]);
+
+        if ($request->hasFile('business_permit')) {
+            $file = $request->file('business_permit');
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'pdf');
+            $filename = 'permit_' . time() . '_' . uniqid() . '.' . $ext;
+            $path = $file->storeAs('uploads/business-permits', $filename, 'public');
+
+            $publicPermitDir = public_path('uploads/business-permits');
+            if (! File::exists($publicPermitDir)) {
+                File::makeDirectory($publicPermitDir, 0755, true);
+            }
+            @copy(storage_path('app/public/' . $path), $publicPermitDir . '/' . $filename);
+
+            $user->business_permit_path = 'uploads/business-permits/' . $filename;
+        }
+
+        $user->company_name = trim((string) $validated['company_name']);
+        $user->tin = $validated['tin'];
+        $user->given_name = trim((string) $validated['given_name']);
+        $user->last_name = trim((string) $validated['last_name']);
+        $user->representative_role = trim((string) $validated['representative_role']);
+        $user->address = trim((string) $validated['address']);
+        $user->save();
+        $user->load('role');
+
+        return response()->json([
+            'message' => 'Business details updated successfully.',
+            ...$this->buildProfilePayload($user),
+        ]);
     }
 
     /**
@@ -354,6 +423,17 @@ class ProfileController extends Controller
                 'user_id' => $user->user_id,
                 'role_id' => $roleId,
                 'is_head_technician' => $isHeadTech,
+                'account_type' => $user->account_type ?? 'individual',
+                'is_business_account' => $user->isBusinessCustomer(),
+                'is_business_verified' => $user->isBusinessVerified(),
+                'company_name' => $user->company_name,
+                'representative_role' => $user->representative_role,
+                'tin' => $user->tin,
+                'business_permit_path' => $user->business_permit_path,
+                'business_permit_url' => $user->business_permit_url,
+                'verification_status' => $user->verification_status ?? 'approved',
+                'verification_rejection_reason' => $user->verification_rejection_reason,
+                'verified_at' => optional($user->verified_at)->format('M d, Y'),
                 'given_name' => $user->given_name,
                 'middle_name' => $user->middle_name,
                 'last_name' => $user->last_name,

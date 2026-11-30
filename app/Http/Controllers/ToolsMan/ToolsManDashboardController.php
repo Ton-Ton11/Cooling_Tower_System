@@ -38,7 +38,7 @@ class ToolsManDashboardController extends ToolsManBaseController
             'low_stock_items' => (clone $lowStockBaseQuery)->count(),
             'total_tools'    => (clone $baseQuery)->where('item_type', 'Tool')->count(),
             'total_materials' => (clone $baseQuery)->where('item_type', 'Material')->count(),
-            'announcements'  => DB::table('announcements')->count(),
+            'announcements'  => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
         ];
 
         $recentItems = (clone $baseQuery)

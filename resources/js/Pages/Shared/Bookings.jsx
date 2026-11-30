@@ -87,6 +87,76 @@ const ReportFlagIcon = ({ size = 14, color = "currentColor" }) => (
         <line x1="4" y1="22" x2="4" y2="15" />
     </svg>
 );
+const ImageIcon = ({ size = 13, color = "currentColor" }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <polyline points="21 15 16 10 5 21" />
+    </svg>
+);
+
+const getBookingTechIds = (booking) => {
+    const ids = new Set();
+    if (booking?.lead_technician_id) ids.add(Number(booking.lead_technician_id));
+    if (booking?.assistant_technician_id) ids.add(Number(booking.assistant_technician_id));
+    if (booking?.assigned_tech_id) ids.add(Number(booking.assigned_tech_id));
+    if (Array.isArray(booking?.assigned_technicians)) {
+        booking.assigned_technicians.forEach((t) => {
+            if (t?.user_id) ids.add(Number(t.user_id));
+        });
+    }
+    if (Array.isArray(booking?.additional_technicians)) {
+        booking.additional_technicians.forEach((t) => {
+            if (t?.user_id) ids.add(Number(t.user_id));
+        });
+    }
+    if (Array.isArray(booking?.additional_teams)) {
+        booking.additional_teams.forEach((tm) => {
+            if (Array.isArray(tm?.members)) {
+                tm.members.forEach((m) => {
+                    if (m?.user_id) ids.add(Number(m.user_id));
+                });
+            }
+        });
+    }
+    return Array.from(ids);
+};
+
+const getBookingTeamIds = (booking) => {
+    const ids = new Set();
+    if (booking?.assigned_team_id) ids.add(Number(booking.assigned_team_id));
+    if (Array.isArray(booking?.additional_team_ids)) {
+        booking.additional_team_ids.forEach((id) => {
+            if (id) ids.add(Number(id));
+        });
+    }
+    if (Array.isArray(booking?.additional_teams)) {
+        booking.additional_teams.forEach((tm) => {
+            if (tm?.team_id) ids.add(Number(tm.team_id));
+        });
+    }
+    return Array.from(ids);
+};
+
+const isBookingOcular = (booking) =>
+    Boolean(
+        booking?.is_ocular_inspection ||
+            Number(booking?.service_id) === 4 ||
+            String(booking?.service || "").toLowerCase().includes("ocular"),
+    );
+
+const bookingTriggersDisband = (booking) => {
+    if (!booking || isBookingOcular(booking)) return false;
+    if (booking.temp_team_disband || booking.service_details?.temp_team_disband) return true;
+    const extraTechs = Array.isArray(booking.additional_technicians)
+        ? booking.additional_technicians
+        : Array.isArray(booking.service_details?.additional_technicians)
+        ? booking.service_details.additional_technicians
+        : [];
+    if (extraTechs.length % 2 === 1) return true;
+    const allIds = getBookingTechIds(booking);
+    return allIds.length >= 3 && allIds.length % 2 === 1;
+};
 
 function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMeta = null, defaultTab = "All" }) {
     const { auth } = usePage().props;
@@ -123,9 +193,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
         assigned_team_id: "",
         lead_technician_id: "",
         assistant_technician_id: "",
+        additional_team_ids: [],
+        additional_technician_ids: [],
         ocular_personnel_ids: [],
         manager_note: "",
     });
+    const [receiptLightbox, setReceiptLightbox] = useState(null);
     const [completionForm, setCompletionForm] = useState({
         requested_by_name: "",
         payment_verified: true,
@@ -280,10 +353,35 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
     }, [bookings, clientPanel]);
 
     const openAssignmentModal = (booking) => {
-        const isOcular = Boolean(booking.is_ocular_inspection || Number(booking.service_id) === 4 || String(booking.service || "").toLowerCase().includes("ocular"));
+        const isOcular = isBookingOcular(booking);
         const existingOcularIds = Array.isArray(booking.ocular_personnel)
             ? booking.ocular_personnel.map((p) => Number(p.user_id)).filter(Boolean)
             : [];
+
+        const bookingDateYmd = booking.scheduled_date ? toLocalYmd(booking.scheduled_date) : null;
+        const isDateDisbanded = Boolean(
+            bookingDateYmd &&
+                bookings.some((b) => {
+                    if (b.booking_id === booking.booking_id) return false;
+                    if (["Cancelled", "Pending", "Payment Incomplete", "Reschedule Notice"].includes(b.booking_status)) return false;
+                    const bYmd = b.scheduled_date ? toLocalYmd(b.scheduled_date) : null;
+                    return bYmd === bookingDateYmd && bookingTriggersDisband(b);
+                }),
+        );
+
+        const existingAdditionalTeamIds = Array.isArray(booking.additional_team_ids) && booking.additional_team_ids.length > 0
+            ? booking.additional_team_ids.map((id) => String(id))
+            : Array.isArray(booking.additional_teams)
+            ? booking.additional_teams.map((tm) => String(tm.team_id)).filter(Boolean)
+            : [];
+
+        const existingAdditionalTechIds = Array.isArray(booking.additional_technicians)
+            ? booking.additional_technicians.map((t) => String(t.user_id)).filter(Boolean)
+            : [];
+
+        const isSelfOdd = existingAdditionalTechIds.length % 2 === 1;
+        const forceIndividual = isDateDisbanded || isSelfOdd || Boolean(booking.temp_team_disband);
+
         setApproveModal({ ...booking, is_ocular_inspection: isOcular });
         setAssignment({
             booking_status: isOcular
@@ -291,14 +389,16 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 : (["Payment Incomplete", "Reschedule Notice"].includes(booking.booking_status)
                     ? booking.booking_status
                     : "Approved"),
-            assign_mode: booking.assigned_team_id ? "team" : "individual",
-            assigned_team_id: booking.assigned_team_id ? String(booking.assigned_team_id) : "",
+            assign_mode: !forceIndividual && booking.assigned_team_id ? "team" : "individual",
+            assigned_team_id: !forceIndividual && booking.assigned_team_id ? String(booking.assigned_team_id) : "",
             lead_technician_id: booking.lead_technician_id
                 ? String(booking.lead_technician_id)
                 : (booking.assigned_tech_id ? String(booking.assigned_tech_id) : ""),
             assistant_technician_id: booking.assistant_technician_id
                 ? String(booking.assistant_technician_id)
                 : "",
+            additional_team_ids: forceIndividual ? [] : existingAdditionalTeamIds,
+            additional_technician_ids: existingAdditionalTechIds,
             ocular_personnel_ids: existingOcularIds,
             manager_note: "",
         });
@@ -446,6 +546,10 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
         }
 
         const isOcular = Boolean(approveModal.is_ocular_inspection);
+        const rawAdditionalTeams = Array.isArray(assignment.additional_team_ids) ? assignment.additional_team_ids : [];
+        const rawAdditionalTechs = Array.isArray(assignment.additional_technician_ids) ? assignment.additional_technician_ids : [];
+        const selectedAdditionalTeamIds = rawAdditionalTeams.map((id) => Number(id)).filter(Boolean);
+        const selectedAdditionalTechIds = rawAdditionalTechs.map((id) => Number(id)).filter(Boolean);
 
         if (assignment.booking_status === "Approved") {
             if (isOcular) {
@@ -454,18 +558,25 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     addToast("Please assign between 1 and 4 personnel (Technician or Admin Assistant) for Ocular Inspection.", "error");
                     return;
                 }
-            } else if (assignment.assign_mode === "team") {
-                if (!assignment.assigned_team_id && (!assignment.lead_technician_id || !assignment.assistant_technician_id)) {
-                    addToast("Please select a formed team with at least two technicians.", "error");
-                    return;
-                }
             } else {
-                if (!assignment.lead_technician_id || !assignment.assistant_technician_id) {
-                    addToast("Please select both a Lead Technician and an Assistant Technician.", "error");
-                    return;
+                if (assignment.assign_mode === "team") {
+                    if (!assignment.assigned_team_id && (!assignment.lead_technician_id || !assignment.assistant_technician_id)) {
+                        addToast("Please select a formed team with at least two technicians.", "error");
+                        return;
+                    }
+                } else {
+                    if (!assignment.lead_technician_id || !assignment.assistant_technician_id) {
+                        addToast("Please select both a Lead Technician and an Assistant Technician.", "error");
+                        return;
+                    }
+                    if (assignment.lead_technician_id === assignment.assistant_technician_id) {
+                        addToast("The Lead and Assistant must be two different technicians.", "error");
+                        return;
+                    }
                 }
-                if (assignment.lead_technician_id === assignment.assistant_technician_id) {
-                    addToast("The Lead and Assistant must be two different technicians.", "error");
+
+                if (rawAdditionalTeams.some((v) => !v) || rawAdditionalTechs.some((v) => !v)) {
+                    addToast("Please select an option for each added team/technician row or remove it.", "error");
                     return;
                 }
             }
@@ -483,7 +594,8 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 if (isOcular) {
                     payload.ocular_personnel_ids = assignment.ocular_personnel_ids.map(Number);
                 } else {
-                    if (assignment.assign_mode === "team" && assignment.assigned_team_id) {
+                    const isOddExtra = selectedAdditionalTechIds.length % 2 === 1;
+                    if (!isOddExtra && assignment.assign_mode === "team" && assignment.assigned_team_id) {
                         payload.assigned_team_id = Number(assignment.assigned_team_id);
                     }
                     if (assignment.lead_technician_id) {
@@ -491,6 +603,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     }
                     if (assignment.assistant_technician_id) {
                         payload.assistant_technician_id = Number(assignment.assistant_technician_id);
+                    }
+                    if (!isOddExtra && selectedAdditionalTeamIds.length > 0) {
+                        payload.additional_team_ids = selectedAdditionalTeamIds;
+                    }
+                    if (selectedAdditionalTechIds.length > 0) {
+                        payload.additional_technician_ids = selectedAdditionalTechIds;
                     }
                 }
             }
@@ -989,7 +1107,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                 Lead
                                                             </span>
                                                         </div>
-                                                        {booking.assistant_technician_name && (
+                                                         {booking.assistant_technician_name && (
                                                             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#475569", fontWeight: 600 }}>
                                                                 <UserIcon size={12} color="#64748B" />
                                                                 <span>{booking.assistant_technician_name}</span>
@@ -998,7 +1116,26 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                 </span>
                                                             </div>
                                                         )}
+                                                        {Array.isArray(booking.additional_teams) && booking.additional_teams.length > 0 && (
+                                                            <div style={{ fontSize: 10.5, color: "#2563EB", fontWeight: 600 }}>
+                                                                +{booking.additional_teams.map((t) => t.team_name).join(", ")}
+                                                            </div>
+                                                        )}
+                                                        {Array.isArray(booking.additional_technicians) && booking.additional_technicians.length > 0 && (
+                                                            <div style={{ fontSize: 10.5, color: "#475569", fontWeight: 600 }}>
+                                                                +{booking.additional_technicians.length} tech{booking.additional_technicians.length > 1 ? "s" : ""} ({booking.additional_technicians.map((t) => t.full_name).join(", ")})
+                                                            </div>
+                                                        )}
+                                                        {Number(booking.slots_consumed || 1) > 1 && (
+                                                            <span style={{ alignSelf: "flex-start", fontSize: 9.5, fontWeight: 700, background: "#EFF6FF", color: "#1D4ED8", padding: "1px 6px", borderRadius: 4 }}>
+                                                                {booking.slots_consumed} slots
+                                                            </span>
+                                                        )}
                                                     </div>
+                                                ) : booking.booking_status === "Cancelled" ? (
+                                                    <span style={{ color: "#64748B", fontWeight: 600, fontSize: 11, background: "#F1F5F9", padding: "2px 8px", borderRadius: 6 }}>
+                                                        Unassigned
+                                                    </span>
                                                 ) : (
                                                     <span style={{ color: "#D97706", fontWeight: 600, fontSize: 11, background: "#FEF3C7", padding: "2px 8px", borderRadius: 6 }}>
                                                         Awaiting Assignment
@@ -1053,7 +1190,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             Failed Report Invalidated
                                                         </span>
                                                     )}
-                                                    {booking.booking_status === "Cancelled" && (isFailedValid || booking.service_details?.booking_fee_forfeited) && (
+                                                    {booking.booking_status === "Cancelled" && !booking.is_ocular_inspection && (isFailedValid || booking.service_details?.booking_fee_forfeited) && (
                                                         <span style={{ fontSize: 10, fontWeight: 700, background: "#F8FAFC", color: "#475569", border: "1px solid #CBD5E1", padding: "1px 6px", borderRadius: 6 }}>
                                                             Booking Fee Forfeited
                                                         </span>
@@ -1084,7 +1221,11 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             {tab !== "Pending" && (
                                                 <td style={{ padding: "10px 12px" }}>
                                                     <StatusBadge
-                                                        status={booking.payment_status}
+                                                        status={
+                                                            booking.is_ocular_inspection || booking.is_free_booking
+                                                                ? "Free"
+                                                                : booking.payment_status
+                                                        }
                                                     />
                                                 </td>
                                             )}
@@ -1269,54 +1410,54 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 const selectedAssistant = technicians.find((t) => String(t.user_id) === String(assignment.assistant_technician_id));
                 const isBothSelected = Boolean(selectedLead && selectedAssistant && selectedLead.user_id !== selectedAssistant.user_id);
 
-                // Count daily bookings on the same local date as approveModal.scheduled_date
                 const modalDateYmd = approveModal?.scheduled_date
                     ? toLocalYmd(approveModal.scheduled_date)
                     : null;
                 const isModalDateSunday = modalDateYmd ? isSundayDate(modalDateYmd) : false;
 
-                // Count approved/active jobs already assigned on modalDateYmd
-                const approvedOnDateCount = modalDateYmd
+                const otherActiveOnDate = modalDateYmd
                     ? bookings.filter((b) => {
                           if (b.booking_id === approveModal?.booking_id) return false;
                           if (["Cancelled", "Pending", "Payment Incomplete", "Reschedule Notice"].includes(b.booking_status)) return false;
                           const bYmd = b.scheduled_date ? toLocalYmd(b.scheduled_date) : null;
                           return bYmd === modalDateYmd;
-                      }).length
-                    : 0;
-                const isDateSlotsFull = approvedOnDateCount >= MAX_DAILY_SLOTS;
+                      })
+                    : [];
+
+                let otherFixedSlots = 0;
+                let otherStandardTechsSum = 0;
+                let isDateDisbandedByOtherBooking = false;
+
+                otherActiveOnDate.forEach((b) => {
+                    const bTechIds = getBookingTechIds(b);
+                    if (isBookingOcular(b) || bTechIds.length === 0) {
+                        otherFixedSlots += 1;
+                    } else {
+                        otherStandardTechsSum += Math.max(2, bTechIds.length);
+                        if (bookingTriggersDisband(b)) {
+                            isDateDisbandedByOtherBooking = true;
+                        }
+                    }
+                });
+
+                const otherSlotsUsed = otherFixedSlots + Math.ceil(otherStandardTechsSum / 2);
 
                 const getTechDailyCount = (techId) => {
                     if (!modalDateYmd || !techId) return 0;
-                    return bookings.filter((b) => {
-                        if (b.booking_id === approveModal?.booking_id) return false;
-                        if (["Cancelled", "Pending", "Payment Incomplete", "Reschedule Notice"].includes(b.booking_status)) return false;
-                        const bYmd = b.scheduled_date ? toLocalYmd(b.scheduled_date) : null;
-                        if (bYmd !== modalDateYmd) return false;
-                        return (
-                            Number(b.lead_technician_id) === Number(techId) ||
-                            Number(b.assistant_technician_id) === Number(techId) ||
-                            Number(b.assigned_tech_id) === Number(techId)
-                        );
-                    }).length;
+                    const tid = Number(techId);
+                    return otherActiveOnDate.filter((b) => getBookingTechIds(b).includes(tid)).length;
                 };
 
                 const getTeamDailyCount = (team) => {
                     if (!modalDateYmd || !team) return 0;
+                    const teamIdNum = Number(team.team_id);
                     const memberIds = Array.isArray(team.members)
-                        ? team.members.map((m) => Number(m.user_id))
+                        ? team.members.map((m) => Number(m.user_id)).filter(Boolean)
                         : [];
-                    return bookings.filter((b) => {
-                        if (b.booking_id === approveModal?.booking_id) return false;
-                        if (["Cancelled", "Pending", "Payment Incomplete", "Reschedule Notice"].includes(b.booking_status)) return false;
-                        const bYmd = b.scheduled_date ? toLocalYmd(b.scheduled_date) : null;
-                        if (bYmd !== modalDateYmd) return false;
-                        if (Number(b.assigned_team_id) === Number(team.team_id)) return true;
-                        return (
-                            memberIds.includes(Number(b.lead_technician_id)) ||
-                            memberIds.includes(Number(b.assistant_technician_id)) ||
-                            memberIds.includes(Number(b.assigned_tech_id))
-                        );
+                    return otherActiveOnDate.filter((b) => {
+                        if (getBookingTeamIds(b).includes(teamIdNum)) return true;
+                        const bTechIds = getBookingTechIds(b);
+                        return memberIds.some((mid) => bTechIds.includes(mid));
                     }).length;
                 };
 
@@ -1324,20 +1465,216 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 const selectedOcularIds = Array.isArray(assignment.ocular_personnel_ids) ? assignment.ocular_personnel_ids : [];
                 const ocularCountValid = selectedOcularIds.length >= 1 && selectedOcularIds.length <= 4;
 
-                const leadDailyCount = selectedLead ? getTechDailyCount(selectedLead.user_id) : 0;
-                const assistantDailyCount = selectedAssistant ? getTechDailyCount(selectedAssistant.user_id) : 0;
+                const rawAdditionalTeamRows = Array.isArray(assignment.additional_team_ids) ? assignment.additional_team_ids : [];
+                const rawAdditionalTechRows = Array.isArray(assignment.additional_technician_ids) ? assignment.additional_technician_ids : [];
+                const selectedAdditionalTeamIds = rawAdditionalTeamRows.map((id) => Number(id)).filter(Boolean);
+                const selectedAdditionalTechIds = rawAdditionalTechRows.map((id) => Number(id)).filter(Boolean);
+
+                const selectedAdditionalTeams = selectedAdditionalTeamIds
+                    .map((id) => teams.find((t) => Number(t.team_id) === id))
+                    .filter(Boolean);
+
+                const additionalTeamMemberIds = selectedAdditionalTeams.flatMap((tm) =>
+                    Array.isArray(tm.members) ? tm.members.map((m) => Number(m.user_id)).filter(Boolean) : [],
+                );
+
+                const currentSelectedTechIds = Array.from(
+                    new Set(
+                        [
+                            assignment.lead_technician_id ? Number(assignment.lead_technician_id) : null,
+                            assignment.assistant_technician_id ? Number(assignment.assistant_technician_id) : null,
+                            ...additionalTeamMemberIds,
+                            ...selectedAdditionalTechIds,
+                        ].filter(Boolean),
+                    ),
+                );
+
+                const isOddAdditionalSelected =
+                    selectedAdditionalTechIds.length % 2 === 1 ||
+                    (currentSelectedTechIds.length >= 3 && currentSelectedTechIds.length % 2 === 1);
+
+                const isTeamsDisbandedForDate = isDateDisbandedByOtherBooking || isOddAdditionalSelected;
+                const effectiveAssignMode = isTeamsDisbandedForDate ? "individual" : assignment.assign_mode;
+
+                const emptyTeamRows = rawAdditionalTeamRows.filter((v) => !v).length;
+                const emptyTechRows = rawAdditionalTechRows.filter((v) => !v).length;
+                const currentTechCountForSlot = Math.max(2, currentSelectedTechIds.length);
+                const plannedTechCount = Math.max(2, currentSelectedTechIds.length + emptyTeamRows * 2 + emptyTechRows);
+
+                const currentBookingSlots = isOcularModal
+                    ? 1
+                    : Math.max(
+                          1 + (isTeamsDisbandedForDate ? 0 : selectedAdditionalTeamIds.length),
+                          Math.ceil(currentTechCountForSlot / 2),
+                      );
+                const projectedSlotsOnDate = isOcularModal
+                    ? otherSlotsUsed + 1
+                    : otherFixedSlots + Math.ceil((otherStandardTechsSum + currentTechCountForSlot) / 2);
+                const isDateSlotsFull = projectedSlotsOnDate > MAX_DAILY_SLOTS;
+
+                const canAddAnotherTeam =
+                    !isTeamsDisbandedForDate &&
+                    !isModalDateSunday &&
+                    otherFixedSlots + Math.ceil((otherStandardTechsSum + plannedTechCount + 2) / 2) <= MAX_DAILY_SLOTS;
+
+                const canAddAnotherTechnician =
+                    !isModalDateSunday &&
+                    otherFixedSlots + Math.ceil((otherStandardTechsSum + plannedTechCount + 1) / 2) <= MAX_DAILY_SLOTS &&
+                    (plannedTechCount < technicians.length || technicians.length === 0);
+
+                const anySelectedTechBusy = currentSelectedTechIds.some(
+                    (tid) => getTechDailyCount(tid) >= MAX_JOBS_PER_TEAM_PER_DAY,
+                );
+                const hasIncompleteAdditional = emptyTeamRows > 0 || emptyTechRows > 0;
+
                 const exceedsDailyLimit =
                     isApproveSelected &&
                     (isOcularModal
                         ? (isDateSlotsFull || isModalDateSunday)
-                        : (leadDailyCount >= MAX_JOBS_PER_TEAM_PER_DAY ||
-                            assistantDailyCount >= MAX_JOBS_PER_TEAM_PER_DAY ||
-                            isDateSlotsFull ||
-                            isModalDateSunday));
+                        : (anySelectedTechBusy || isDateSlotsFull || isModalDateSunday));
 
                 const canConfirmManage = isApproveSelected
-                    ? (isOcularModal ? ocularCountValid && !exceedsDailyLimit : isBothSelected && !exceedsDailyLimit)
+                    ? (isOcularModal
+                        ? ocularCountValid && !exceedsDailyLimit
+                        : isBothSelected && !exceedsDailyLimit && !hasIncompleteAdditional)
                     : true;
+
+                // Customer uploaded payment proof(s)
+                const rawProofs = Array.isArray(approveModal?.payment_proofs)
+                    ? approveModal.payment_proofs.filter((p) => Boolean(p?.receipt_url))
+                    : [];
+                const primaryReceiptUrl = rawProofs[0]?.receipt_url || approveModal?.payment_receipt_url || null;
+                const paymentProofs = rawProofs.length > 0
+                    ? rawProofs
+                    : primaryReceiptUrl
+                    ? [
+                          {
+                              payment_id: approveModal?.booking_id,
+                              payment_type: "Reservation Fee",
+                              payment_method: "GCash",
+                              payment_status: approveModal?.payment_status,
+                              amount_paid: approveModal?.amount_paid,
+                              reference_number: approveModal?.reference_number,
+                              sender_name: approveModal?.payment_sender_name,
+                              sender_number: approveModal?.payment_sender_number,
+                              receipt_url: primaryReceiptUrl,
+                          },
+                      ]
+                    : [];
+
+                const handleAddExtraTechnician = () => {
+                    if (!canAddAnotherTechnician) return;
+                    setAssignment((prev) => ({
+                        ...prev,
+                        additional_technician_ids: [...(prev.additional_technician_ids || []), ""],
+                    }));
+                };
+
+                const handleAddExtraTeam = () => {
+                    if (!canAddAnotherTeam) return;
+                    setAssignment((prev) => ({
+                        ...prev,
+                        additional_team_ids: [...(prev.additional_team_ids || []), ""],
+                    }));
+                };
+
+                const handleAdditionalTechChange = (rowIdx, nextVal) => {
+                    setAssignment((prev) => {
+                        const nextTechs = [...(prev.additional_technician_ids || [])];
+                        nextTechs[rowIdx] = nextVal;
+                        const filledTechs = nextTechs.filter(Boolean);
+                        const willBeOdd = filledTechs.length % 2 === 1;
+
+                        if (willBeOdd) {
+                            const flattenedFromTeams = [];
+                            (prev.additional_team_ids || []).forEach((tid) => {
+                                const tm = teams.find((t) => String(t.team_id) === String(tid));
+                                if (tm && Array.isArray(tm.members)) {
+                                    tm.members.forEach((m) => {
+                                        const sid = String(m.user_id);
+                                        if (
+                                            sid !== String(prev.lead_technician_id) &&
+                                            sid !== String(prev.assistant_technician_id) &&
+                                            !nextTechs.includes(sid) &&
+                                            !flattenedFromTeams.includes(sid)
+                                        ) {
+                                            flattenedFromTeams.push(sid);
+                                        }
+                                    });
+                                }
+                            });
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                additional_team_ids: [],
+                                additional_technician_ids: [...flattenedFromTeams, ...nextTechs],
+                            };
+                        }
+
+                        return {
+                            ...prev,
+                            additional_technician_ids: nextTechs,
+                        };
+                    });
+                };
+
+                const handleRemoveAdditionalTech = (rowIdx) => {
+                    setAssignment((prev) => {
+                        const nextTechs = (prev.additional_technician_ids || []).filter((_, i) => i !== rowIdx);
+                        const filledTechs = nextTechs.filter(Boolean);
+                        const willBeOdd = filledTechs.length % 2 === 1;
+                        return {
+                            ...prev,
+                            assign_mode: willBeOdd ? "individual" : prev.assign_mode,
+                            assigned_team_id: willBeOdd ? "" : prev.assigned_team_id,
+                            additional_team_ids: willBeOdd ? [] : prev.additional_team_ids,
+                            additional_technician_ids: nextTechs,
+                        };
+                    });
+                };
+
+                const handleAdditionalTeamChange = (rowIdx, nextVal) => {
+                    setAssignment((prev) => {
+                        const nextTeams = [...(prev.additional_team_ids || [])];
+                        nextTeams[rowIdx] = nextVal;
+                        return {
+                            ...prev,
+                            additional_team_ids: nextTeams,
+                        };
+                    });
+                };
+
+                const handleRemoveAdditionalTeam = (rowIdx) => {
+                    setAssignment((prev) => ({
+                        ...prev,
+                        additional_team_ids: (prev.additional_team_ids || []).filter((_, i) => i !== rowIdx),
+                    }));
+                };
+
+                const getTechNameById = (uid) => {
+                    const found = technicians.find((t) => Number(t.user_id) === Number(uid));
+                    return found ? found.full_name : `Tech #${uid}`;
+                };
+
+                const isTeamMemberAlreadyPickedInOtherSlot = (team, excludeTeamRowIdx = -1, excludePrimaryTeam = false) => {
+                    if (!team || !Array.isArray(team.members)) return false;
+                    const memberIds = team.members.map((m) => Number(m.user_id)).filter(Boolean);
+                    const pickedElsewhere = new Set();
+                    if (!excludePrimaryTeam) {
+                        if (assignment.lead_technician_id) pickedElsewhere.add(Number(assignment.lead_technician_id));
+                        if (assignment.assistant_technician_id) pickedElsewhere.add(Number(assignment.assistant_technician_id));
+                    }
+                    rawAdditionalTeamRows.forEach((tid, idx) => {
+                        if (idx === excludeTeamRowIdx || !tid) return;
+                        const otherTm = teams.find((t) => String(t.team_id) === String(tid));
+                        if (otherTm && Array.isArray(otherTm.members)) {
+                            otherTm.members.forEach((m) => m?.user_id && pickedElsewhere.add(Number(m.user_id)));
+                        }
+                    });
+                    selectedAdditionalTechIds.forEach((id) => pickedElsewhere.add(id));
+                    return memberIds.some((mid) => pickedElsewhere.has(mid));
+                };
 
                 return (
                     <Modal
@@ -1354,7 +1691,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                 : "Send Reschedule Notice"
                         }
                         confirmDisabled={assigning || !canConfirmManage}
-                        maxWidth={640}
+                        maxWidth={660}
                         onConfirm={handleAssign}
                         onCancel={() => !assigning && setApproveModal(null)}
                     >
@@ -1407,6 +1744,106 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             <span>{approveModal.payment_status} ({formatCurrency(approveModal.amount_paid)}) {approveModal.reference_number ? `• Ref: ${approveModal.reference_number}` : ""}</span>
                                         </div>
                                     </div>
+
+                                    {/* Customer Uploaded Receipt / Payment Proof */}
+                                    {(paymentProofs.length > 0 || !isOcularModal) && (
+                                        <div
+                                            style={{
+                                                gridColumn: "1 / -1",
+                                                borderTop: "1px solid #E2E8F0",
+                                                paddingTop: 10,
+                                                display: "flex",
+                                                alignItems: "center",
+                                                justifyContent: "space-between",
+                                                gap: 10,
+                                            }}
+                                        >
+                                            {paymentProofs.length > 0 ? (
+                                                <>
+                                                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setReceiptLightbox({
+                                                                    proofs: paymentProofs,
+                                                                    activeIndex: 0,
+                                                                    bookingId: approveModal.booking_id,
+                                                                    clientName: approveModal.client_name,
+                                                                })
+                                                            }
+                                                            style={{
+                                                                padding: 0,
+                                                                border: "1px solid #CBD5E1",
+                                                                borderRadius: 8,
+                                                                overflow: "hidden",
+                                                                width: 38,
+                                                                height: 38,
+                                                                background: "#FFFFFF",
+                                                                cursor: "pointer",
+                                                                flexShrink: 0,
+                                                            }}
+                                                            title="View uploaded receipt"
+                                                        >
+                                                            <img
+                                                                src={paymentProofs[0].receipt_url}
+                                                                alt="Payment proof"
+                                                                style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                                                            />
+                                                        </button>
+                                                        <div style={{ minWidth: 0 }}>
+                                                            <div style={{ fontSize: 11.5, fontWeight: 700, color: "#1E2F5F" }}>
+                                                                Customer Receipt{paymentProofs.length > 1 ? ` (${paymentProofs.length})` : ""}
+                                                            </div>
+                                                            <div style={{ fontSize: 11, color: "#64748B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                                {paymentProofs[0].sender_name || paymentProofs[0].sender_number
+                                                                    ? [paymentProofs[0].sender_name, paymentProofs[0].sender_number].filter(Boolean).join(" · ")
+                                                                    : paymentProofs[0].reference_number
+                                                                    ? `Ref: ${paymentProofs[0].reference_number}`
+                                                                    : "Uploaded proof attached"}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setReceiptLightbox({
+                                                                proofs: paymentProofs,
+                                                                activeIndex: 0,
+                                                                bookingId: approveModal.booking_id,
+                                                                clientName: approveModal.client_name,
+                                                            })
+                                                        }
+                                                        style={{
+                                                            display: "inline-flex",
+                                                            alignItems: "center",
+                                                            gap: 6,
+                                                            padding: "6px 11px",
+                                                            borderRadius: 8,
+                                                            border: "1px solid #BFDBFE",
+                                                            background: "#EFF6FF",
+                                                            color: "#1D4ED8",
+                                                            fontSize: 11,
+                                                            fontWeight: 700,
+                                                            cursor: "pointer",
+                                                            flexShrink: 0,
+                                                        }}
+                                                    >
+                                                        <ImageIcon size={13} color="#1D4ED8" />
+                                                        <span>View Receipt</span>
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span style={{ fontSize: 11, fontWeight: 700, color: "#64748B" }}>
+                                                        Customer Receipt
+                                                    </span>
+                                                    <span style={{ fontSize: 11, color: "#94A3B8" }}>
+                                                        No receipt uploaded
+                                                    </span>
+                                                </>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             )}
 
@@ -1577,10 +2014,17 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                             {/* IF STATUS == APPROVED: Show Technician / Formed Team Assignment Fields */}
                             {isApproveSelected && !isOcularModal && (
                                 <>
-                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#F1F5F9", padding: "8px 12px", borderRadius: 10 }}>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, background: "#F1F5F9", padding: "8px 12px", borderRadius: 10 }}>
                                         <div>
-                                            <span style={{ fontSize: 11, fontWeight: 700, color: "#334155", display: "block" }}>
-                                                Assign Technicians • {approvedOnDateCount}/{MAX_DAILY_SLOTS} slots booked on {modalDateYmd || "date"}
+                                            <span style={{ fontSize: 11, fontWeight: 700, color: "#334155", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                                <span>
+                                                    Assign Technicians • {otherSlotsUsed}/{MAX_DAILY_SLOTS} slots booked on {modalDateYmd || "date"}
+                                                </span>
+                                                {currentBookingSlots > 1 && (
+                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#DBEAFE", color: "#1D4ED8", padding: "1px 6px", borderRadius: 999 }}>
+                                                        Uses {currentBookingSlots} slots
+                                                    </span>
+                                                )}
                                             </span>
                                             {isModalDateSunday && (
                                                 <span style={{ fontSize: 10, fontWeight: 700, color: "#DC2626" }}>
@@ -1589,11 +2033,11 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             )}
                                             {!isModalDateSunday && isDateSlotsFull && (
                                                 <span style={{ fontSize: 10, fontWeight: 700, color: "#DC2626" }}>
-                                                    ⚠ All {MAX_DAILY_SLOTS} slots on {modalDateYmd} are already assigned.
+                                                    ⚠ Exceeds {MAX_DAILY_SLOTS} daily slots on {modalDateYmd} ({projectedSlotsOnDate}/{MAX_DAILY_SLOTS}).
                                                 </span>
                                             )}
                                         </div>
-                                        <div style={{ display: "flex", gap: 6 }}>
+                                        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                                             <button
                                                 type="button"
                                                 onClick={() => setAssignment(prev => ({ ...prev, assign_mode: "individual", assigned_team_id: "" }))}
@@ -1604,32 +2048,44 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     fontWeight: 700,
                                                     border: "none",
                                                     cursor: "pointer",
-                                                    background: assignment.assign_mode === "individual" ? "#2563EB" : "#FFFFFF",
-                                                    color: assignment.assign_mode === "individual" ? "#FFFFFF" : "#475569",
+                                                    background: effectiveAssignMode === "individual" ? "#2563EB" : "#FFFFFF",
+                                                    color: effectiveAssignMode === "individual" ? "#FFFFFF" : "#475569",
                                                 }}
                                             >
                                                 Pair Technicians
                                             </button>
                                             <button
                                                 type="button"
-                                                onClick={() => setAssignment(prev => ({ ...prev, assign_mode: "team" }))}
+                                                disabled={isTeamsDisbandedForDate}
+                                                title={isTeamsDisbandedForDate ? `Teams are temporarily disbanded on ${modalDateYmd}` : "Select from formed teams"}
+                                                onClick={() => {
+                                                    if (isTeamsDisbandedForDate) return;
+                                                    setAssignment(prev => ({ ...prev, assign_mode: "team" }));
+                                                }}
                                                 style={{
                                                     padding: "5px 10px",
                                                     borderRadius: 8,
                                                     fontSize: 11,
                                                     fontWeight: 700,
                                                     border: "none",
-                                                    cursor: "pointer",
-                                                    background: assignment.assign_mode === "team" ? "#2563EB" : "#FFFFFF",
-                                                    color: assignment.assign_mode === "team" ? "#FFFFFF" : "#475569",
+                                                    cursor: isTeamsDisbandedForDate ? "not-allowed" : "pointer",
+                                                    opacity: isTeamsDisbandedForDate ? 0.55 : 1,
+                                                    background: effectiveAssignMode === "team" ? "#2563EB" : "#FFFFFF",
+                                                    color: effectiveAssignMode === "team" ? "#FFFFFF" : "#475569",
                                                 }}
                                             >
-                                                Teams ({teams.length})
+                                                {isTeamsDisbandedForDate ? "Teams (Disbanded)" : `Teams (${teams.length})`}
                                             </button>
                                         </div>
                                     </div>
 
-                                    {assignment.assign_mode === "team" && (
+                                    {isTeamsDisbandedForDate && (
+                                        <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 9, padding: "8px 11px", fontSize: 11, color: "#92400E", fontWeight: 600 }}>
+                                            Teams temporarily disbanded on {modalDateYmd} — assign available technicians individually.
+                                        </div>
+                                    )}
+
+                                    {effectiveAssignMode === "team" && (
                                         <div>
                                             <label className="section-label" style={{ marginBottom: 4, display: "block", fontWeight: 700, color: "#1E2F5F", fontSize: 11 }}>
                                                 Select Team
@@ -1662,9 +2118,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 {teams.map((tm) => {
                                                     const teamCount = getTeamDailyCount(tm);
                                                     const teamFull = teamCount >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                    const isAlreadyExtra = selectedAdditionalTeamIds.includes(Number(tm.team_id));
+                                                    const memberOverlap = isTeamMemberAlreadyPickedInOtherSlot(tm, -1, true);
+                                                    const disabled = teamFull || isAlreadyExtra || memberOverlap;
                                                     return (
-                                                        <option key={tm.team_id} value={tm.team_id} disabled={teamFull}>
-                                                            {tm.team_name} — Lead: {tm.leader_name}{teamFull ? " (Booked)" : ""}
+                                                        <option key={tm.team_id} value={tm.team_id} disabled={disabled}>
+                                                            {tm.team_name} — Lead: {tm.leader_name}{teamFull ? " (Booked)" : (isAlreadyExtra || memberOverlap) ? " (Selected)" : ""}
                                                         </option>
                                                     );
                                                 })}
@@ -1672,7 +2131,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                         </div>
                                     )}
 
-                                    {/* Technician Selection Controls */}
+                                    {/* Primary Technician Selection Controls */}
                                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                                         {/* Lead Technician */}
                                         <div>
@@ -1690,6 +2149,8 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 onChange={(event) =>
                                                     setAssignment((prev) => ({
                                                         ...prev,
+                                                        assign_mode: prev.assigned_team_id ? "individual" : prev.assign_mode,
+                                                        assigned_team_id: "",
                                                         lead_technician_id: event.target.value,
                                                     }))
                                                 }
@@ -1697,7 +2158,13 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             >
                                                 <option value="">Select Technician</option>
                                                 {technicians
-                                                    .filter((technician) => !assignment.assistant_technician_id || String(technician.user_id) !== String(assignment.assistant_technician_id))
+                                                    .filter((technician) => {
+                                                        const uid = Number(technician.user_id);
+                                                        if (String(uid) === String(assignment.lead_technician_id)) return true;
+                                                        if (assignment.assistant_technician_id && uid === Number(assignment.assistant_technician_id)) return false;
+                                                        if (selectedAdditionalTechIds.includes(uid) || additionalTeamMemberIds.includes(uid)) return false;
+                                                        return true;
+                                                    })
                                                     .map((technician) => {
                                                         const countToday = getTechDailyCount(technician.user_id);
                                                         const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
@@ -1730,6 +2197,8 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 onChange={(event) =>
                                                     setAssignment((prev) => ({
                                                         ...prev,
+                                                        assign_mode: prev.assigned_team_id ? "individual" : prev.assign_mode,
+                                                        assigned_team_id: "",
                                                         assistant_technician_id: event.target.value,
                                                     }))
                                                 }
@@ -1737,7 +2206,13 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             >
                                                 <option value="">Select Technician</option>
                                                 {technicians
-                                                    .filter((technician) => !assignment.lead_technician_id || String(technician.user_id) !== String(assignment.lead_technician_id))
+                                                    .filter((technician) => {
+                                                        const uid = Number(technician.user_id);
+                                                        if (String(uid) === String(assignment.assistant_technician_id)) return true;
+                                                        if (assignment.lead_technician_id && uid === Number(assignment.lead_technician_id)) return false;
+                                                        if (selectedAdditionalTechIds.includes(uid) || additionalTeamMemberIds.includes(uid)) return false;
+                                                        return true;
+                                                    })
                                                     .map((technician) => {
                                                         const countToday = getTechDailyCount(technician.user_id);
                                                         const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
@@ -1755,17 +2230,48 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                         </div>
                                     </div>
 
-                                    {(assignment.lead_technician_id || assignment.assistant_technician_id) && (
-                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                                            <span style={{ fontSize: 11, color: exceedsDailyLimit ? "#DC2626" : "#64748B", fontWeight: 500 }}>
-                                                {isModalDateSunday
-                                                    ? "Sunday is a rest day. Please reschedule."
-                                                    : isDateSlotsFull
-                                                        ? `All ${MAX_DAILY_SLOTS} slots on ${modalDateYmd} are full.`
-                                                        : exceedsDailyLimit
-                                                            ? `Technician already has a job on ${modalDateYmd}.`
-                                                            : `1 job per team/day (${MAX_DAILY_SLOTS} max daily slots).`}
-                                            </span>
+                                    {/* Additional Manpower Action Bar */}
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                            <button
+                                                type="button"
+                                                disabled={!canAddAnotherTechnician}
+                                                onClick={handleAddExtraTechnician}
+                                                style={{
+                                                    padding: "5px 10px",
+                                                    borderRadius: 8,
+                                                    border: "1px solid #CBD5E1",
+                                                    background: "#FFFFFF",
+                                                    color: canAddAnotherTechnician ? "#1E2F5F" : "#94A3B8",
+                                                    fontSize: 11,
+                                                    fontWeight: 700,
+                                                    cursor: canAddAnotherTechnician ? "pointer" : "not-allowed",
+                                                    opacity: canAddAnotherTechnician ? 1 : 0.6,
+                                                }}
+                                            >
+                                                + Technician
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={!canAddAnotherTeam}
+                                                title={isTeamsDisbandedForDate ? `Teams disbanded on ${modalDateYmd}` : "Add another team (+1 slot)"}
+                                                onClick={handleAddExtraTeam}
+                                                style={{
+                                                    padding: "5px 10px",
+                                                    borderRadius: 8,
+                                                    border: "1px solid #BFDBFE",
+                                                    background: canAddAnotherTeam ? "#EFF6FF" : "#F8FAFC",
+                                                    color: canAddAnotherTeam ? "#1D4ED8" : "#94A3B8",
+                                                    fontSize: 11,
+                                                    fontWeight: 700,
+                                                    cursor: canAddAnotherTeam ? "pointer" : "not-allowed",
+                                                    opacity: canAddAnotherTeam ? 1 : 0.6,
+                                                }}
+                                            >
+                                                + Team (+1 slot)
+                                            </button>
+                                        </div>
+                                        {(assignment.lead_technician_id || assignment.assistant_technician_id) && (
                                             <button
                                                 type="button"
                                                 onClick={handleSwapRoles}
@@ -1783,35 +2289,183 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             >
                                                 <span>⇄</span> Swap Roles
                                             </button>
+                                        )}
+                                    </div>
+
+                                    {/* Additional Teams & Technicians List */}
+                                    {(rawAdditionalTeamRows.length > 0 || rawAdditionalTechRows.length > 0) && (
+                                        <div
+                                            style={{
+                                                background: "#F8FAFC",
+                                                border: "1px solid #E2E8F0",
+                                                borderRadius: 10,
+                                                padding: 10,
+                                                display: "flex",
+                                                flexDirection: "column",
+                                                gap: 8,
+                                            }}
+                                        >
+                                            {!isTeamsDisbandedForDate &&
+                                                rawAdditionalTeamRows.map((teamIdVal, idx) => (
+                                                    <div key={`extra-team-${idx}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                                        <select
+                                                            className="input-field"
+                                                            value={teamIdVal}
+                                                            onChange={(e) => handleAdditionalTeamChange(idx, e.target.value)}
+                                                            style={{ flex: 1, padding: "7px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12, background: "#FFFFFF" }}
+                                                        >
+                                                            <option value="">Select Additional Team #{idx + 1}</option>
+                                                            {teams.map((tm) => {
+                                                                const tidStr = String(tm.team_id);
+                                                                const isCurrentVal = tidStr === String(teamIdVal);
+                                                                const teamCount = getTeamDailyCount(tm);
+                                                                const teamFull = teamCount >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                                const isPrimary = String(assignment.assigned_team_id) === tidStr;
+                                                                const isOtherExtra = rawAdditionalTeamRows.some((v, i) => i !== idx && String(v) === tidStr);
+                                                                const memberOverlap = !isCurrentVal && isTeamMemberAlreadyPickedInOtherSlot(tm, idx, false);
+                                                                const disabled = !isCurrentVal && (teamFull || isPrimary || isOtherExtra || memberOverlap);
+                                                                return (
+                                                                    <option key={tm.team_id} value={tm.team_id} disabled={disabled}>
+                                                                        {tm.team_name} — Lead: {tm.leader_name}{teamFull ? " (Booked)" : (isPrimary || isOtherExtra || memberOverlap) ? " (Selected)" : ""}
+                                                                    </option>
+                                                                );
+                                                            })}
+                                                        </select>
+                                                        <span style={{ fontSize: 10, fontWeight: 700, color: "#1D4ED8", background: "#DBEAFE", padding: "3px 7px", borderRadius: 6, whiteSpace: "nowrap" }}>
+                                                            +1 slot
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleRemoveAdditionalTeam(idx)}
+                                                            title="Remove team"
+                                                            style={{
+                                                                border: "1px solid #E2E8F0",
+                                                                background: "#FFFFFF",
+                                                                color: "#64748B",
+                                                                width: 28,
+                                                                height: 28,
+                                                                borderRadius: 7,
+                                                                cursor: "pointer",
+                                                                fontWeight: 700,
+                                                                fontSize: 13,
+                                                                flexShrink: 0,
+                                                            }}
+                                                        >
+                                                            ×
+                                                        </button>
+                                                    </div>
+                                                ))}
+
+                                            {rawAdditionalTechRows.map((techIdVal, idx) => (
+                                                <div key={`extra-tech-${idx}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                                    <select
+                                                        className="input-field"
+                                                        value={techIdVal}
+                                                        onChange={(e) => handleAdditionalTechChange(idx, e.target.value)}
+                                                        style={{ flex: 1, padding: "7px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12, background: "#FFFFFF" }}
+                                                    >
+                                                        <option value="">Select Additional Technician #{idx + 1}</option>
+                                                        {technicians
+                                                            .filter((technician) => {
+                                                                const uid = Number(technician.user_id);
+                                                                if (String(uid) === String(techIdVal)) return true;
+                                                                if (assignment.lead_technician_id && uid === Number(assignment.lead_technician_id)) return false;
+                                                                if (assignment.assistant_technician_id && uid === Number(assignment.assistant_technician_id)) return false;
+                                                                if (additionalTeamMemberIds.includes(uid)) return false;
+                                                                if (rawAdditionalTechRows.some((v, i) => i !== idx && Number(v) === uid)) return false;
+                                                                return true;
+                                                            })
+                                                            .map((technician) => {
+                                                                const countToday = getTechDailyCount(technician.user_id);
+                                                                const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                                return (
+                                                                    <option
+                                                                        key={technician.user_id}
+                                                                        value={technician.user_id}
+                                                                        disabled={isFull}
+                                                                    >
+                                                                        {technician.full_name}{isFull ? " — Booked" : ""}
+                                                                    </option>
+                                                                );
+                                                            })}
+                                                    </select>
+                                                    <span style={{ fontSize: 10, fontWeight: 700, color: "#475569", background: "#E2E8F0", padding: "3px 7px", borderRadius: 6, whiteSpace: "nowrap" }}>
+                                                        Extra #{idx + 1}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleRemoveAdditionalTech(idx)}
+                                                        title="Remove technician"
+                                                        style={{
+                                                            border: "1px solid #E2E8F0",
+                                                            background: "#FFFFFF",
+                                                            color: "#64748B",
+                                                            width: 28,
+                                                            height: 28,
+                                                            borderRadius: 7,
+                                                            cursor: "pointer",
+                                                            fontWeight: 700,
+                                                            fontSize: 13,
+                                                            flexShrink: 0,
+                                                        }}
+                                                    >
+                                                        ×
+                                                    </button>
+                                                </div>
+                                            ))}
                                         </div>
                                     )}
 
-                                    {/* ASSIGNED TEAM VISUAL CONFIRMATION BOX */}
+                                    {exceedsDailyLimit && (
+                                        <div style={{ fontSize: 11, color: "#DC2626", fontWeight: 600 }}>
+                                            {isModalDateSunday
+                                                ? "Sunday is a rest day. Please reschedule."
+                                                : isDateSlotsFull
+                                                ? `Exceeds ${MAX_DAILY_SLOTS} daily slots on ${modalDateYmd}.`
+                                                : `A selected technician already has a job on ${modalDateYmd}.`}
+                                        </div>
+                                    )}
+
+                                    {/* ASSIGNED ROSTER VISUAL CONFIRMATION BOX */}
                                     <div
                                         style={{
-                                            background: isBothSelected ? "#F0FDF4" : "#F8FAFC",
-                                            border: `1px solid ${isBothSelected ? "#86EFAC" : "#E2E8F0"}`,
+                                            background: isBothSelected && !hasIncompleteAdditional ? "#F0FDF4" : "#F8FAFC",
+                                            border: `1px solid ${isBothSelected && !hasIncompleteAdditional ? "#86EFAC" : "#E2E8F0"}`,
                                             borderRadius: 10,
                                             padding: "10px 14px",
                                         }}
                                     >
                                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
                                             <span style={{ fontSize: 11, fontWeight: 700, color: isBothSelected ? "#166534" : "#64748B" }}>
-                                                Assigned Team
+                                                {currentSelectedTechIds.length > 2
+                                                    ? `Assigned Roster · ${currentSelectedTechIds.length} techs (${currentBookingSlots} slot${currentBookingSlots > 1 ? "s" : ""})`
+                                                    : "Assigned Team"}
                                             </span>
-                                            {isBothSelected ? (
+                                            {isBothSelected && !hasIncompleteAdditional ? (
                                                 <span style={{ fontSize: 11, fontWeight: 600, color: "#16A34A" }}>
                                                     ✓ Ready
                                                 </span>
                                             ) : (
                                                 <span style={{ fontSize: 11, fontWeight: 500, color: "#D97706" }}>
-                                                    Select 2 Technicians
+                                                    {hasIncompleteAdditional ? "Complete added row" : "Select 2 Technicians"}
                                                 </span>
                                             )}
                                         </div>
                                         {isBothSelected ? (
-                                            <div style={{ fontSize: 12, fontWeight: 600, color: "#0E1A33" }}>
-                                                {selectedLead?.full_name} (Lead) &amp; {selectedAssistant?.full_name} (Assistant)
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12, fontWeight: 600, color: "#0E1A33" }}>
+                                                <div>
+                                                    {selectedLead?.full_name} (Lead) &amp; {selectedAssistant?.full_name} (Assistant)
+                                                </div>
+                                                {!isTeamsDisbandedForDate && selectedAdditionalTeams.length > 0 && (
+                                                    <div style={{ fontSize: 11.5, color: "#1D4ED8" }}>
+                                                        + Teams: {selectedAdditionalTeams.map((tm) => tm.team_name).join(", ")}
+                                                    </div>
+                                                )}
+                                                {selectedAdditionalTechIds.length > 0 && (
+                                                    <div style={{ fontSize: 11.5, color: "#334155" }}>
+                                                        + Extra: {selectedAdditionalTechIds.map((uid) => getTechNameById(uid)).join(", ")}
+                                                    </div>
+                                                )}
                                             </div>
                                         ) : (
                                             <div style={{ fontSize: 11, color: "#94A3B8" }}>
@@ -3118,6 +3772,178 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     );
                 })()}
             </Modal>
+
+            {/* Customer Uploaded Receipt / Payment Proof Lightbox */}
+            {receiptLightbox && (() => {
+                const proofs = receiptLightbox.proofs || [];
+                const activeProof = proofs[receiptLightbox.activeIndex || 0] || proofs[0];
+                if (!activeProof) return null;
+                return (
+                    <div
+                        onClick={() => setReceiptLightbox(null)}
+                        style={{
+                            position: "fixed",
+                            inset: 0,
+                            zIndex: 10050,
+                            background: "rgba(15, 23, 42, 0.72)",
+                            backdropFilter: "blur(3px)",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: 20,
+                        }}
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                                width: "100%",
+                                maxWidth: 540,
+                                background: "#FFFFFF",
+                                borderRadius: 16,
+                                overflow: "hidden",
+                                boxShadow: "0 24px 60px rgba(15, 23, 42, 0.35)",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    padding: "14px 18px",
+                                    borderBottom: "1px solid #E2E8F0",
+                                }}
+                            >
+                                <div>
+                                    <div style={{ fontSize: 15, fontWeight: 800, color: "#1E2F5F" }}>
+                                        Customer Payment Proof
+                                    </div>
+                                    <div style={{ fontSize: 11.5, color: "#64748B", marginTop: 2 }}>
+                                        Booking #{receiptLightbox.bookingId} · {receiptLightbox.clientName}
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setReceiptLightbox(null)}
+                                    style={{
+                                        border: "none",
+                                        background: "#F1F5F9",
+                                        color: "#475569",
+                                        width: 30,
+                                        height: 30,
+                                        borderRadius: 8,
+                                        fontSize: 16,
+                                        fontWeight: 700,
+                                        cursor: "pointer",
+                                    }}
+                                >
+                                    ×
+                                </button>
+                            </div>
+
+                            {proofs.length > 1 && (
+                                <div style={{ display: "flex", gap: 6, padding: "10px 18px 0", flexWrap: "wrap" }}>
+                                    {proofs.map((pf, i) => {
+                                        const isActive = i === (receiptLightbox.activeIndex || 0);
+                                        return (
+                                            <button
+                                                key={pf.payment_id || i}
+                                                type="button"
+                                                onClick={() => setReceiptLightbox((prev) => ({ ...prev, activeIndex: i }))}
+                                                style={{
+                                                    padding: "4px 10px",
+                                                    borderRadius: 8,
+                                                    border: `1px solid ${isActive ? "#2563EB" : "#E2E8F0"}`,
+                                                    background: isActive ? "#EFF6FF" : "#FFFFFF",
+                                                    color: isActive ? "#1D4ED8" : "#475569",
+                                                    fontSize: 11,
+                                                    fontWeight: 700,
+                                                    cursor: "pointer",
+                                                }}
+                                            >
+                                                {pf.payment_type || `Receipt #${i + 1}`}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            <div style={{ padding: 18 }}>
+                                <div
+                                    style={{
+                                        background: "#F8FAFC",
+                                        border: "1px solid #E2E8F0",
+                                        borderRadius: 12,
+                                        padding: 10,
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        minHeight: 220,
+                                        maxHeight: "60vh",
+                                        overflow: "auto",
+                                    }}
+                                >
+                                    <img
+                                        src={activeProof.receipt_url}
+                                        alt="Customer uploaded payment receipt"
+                                        style={{ maxWidth: "100%", maxHeight: "56vh", borderRadius: 8, objectFit: "contain" }}
+                                    />
+                                </div>
+
+                                <div
+                                    style={{
+                                        marginTop: 12,
+                                        display: "grid",
+                                        gridTemplateColumns: "1fr 1fr",
+                                        gap: 8,
+                                        fontSize: 11.5,
+                                        background: "#F8FAFC",
+                                        border: "1px solid #E2E8F0",
+                                        borderRadius: 10,
+                                        padding: "10px 12px",
+                                    }}
+                                >
+                                    <div>
+                                        <span style={{ color: "#64748B" }}>Amount: </span>
+                                        <strong style={{ color: "#0F172A" }}>{formatCurrency(activeProof.amount_paid)}</strong>
+                                    </div>
+                                    <div>
+                                        <span style={{ color: "#64748B" }}>Reference: </span>
+                                        <strong style={{ color: "#0F172A" }}>{activeProof.reference_number || "—"}</strong>
+                                    </div>
+                                    {(activeProof.sender_name || activeProof.sender_number) && (
+                                        <div style={{ gridColumn: "1 / -1" }}>
+                                            <span style={{ color: "#64748B" }}>Sender: </span>
+                                            <strong style={{ color: "#0F172A" }}>
+                                                {[activeProof.sender_name, activeProof.sender_number].filter(Boolean).join(" · ")}
+                                            </strong>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+                                    <a
+                                        href={activeProof.receipt_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="btn-secondary"
+                                        style={{ textDecoration: "none", fontSize: 12, padding: "7px 14px" }}
+                                    >
+                                        Open Full Image
+                                    </a>
+                                    <button
+                                        type="button"
+                                        className="btn-primary"
+                                        style={{ fontSize: 12, padding: "7px 16px" }}
+                                        onClick={() => setReceiptLightbox(null)}
+                                    >
+                                        Close
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }

@@ -59,7 +59,21 @@ use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
-Route::get('/', function () {
+Route::get('/', function (\Illuminate\Http\Request $request) {
+    if (\Illuminate\Support\Facades\Auth::guard('web')->check()) {
+        if ($user = $request->user()) {
+            $user->update([
+                'is_online' => false,
+                'last_seen_at' => now(),
+            ]);
+        }
+
+        \Illuminate\Support\Facades\Auth::guard('web')->logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+        Inertia::clearHistory();
+    }
+
     return Inertia::render('Welcome', [
         'canLogin'       => Route::has('login'),
         'canRegister'    => Route::has('register'),
@@ -880,6 +894,7 @@ Route::middleware(['auth'])
         Route::get('/widgets', 'index')->name('widgets');
         Route::post('/messages', 'sendMessage')->name('messages.send');
         Route::post('/messages/mark-read', 'markMessagesRead')->name('messages.read');
+        Route::post('/messages/clear', 'clearMessages')->name('messages.clear');
         Route::post('/notifications/mark-read', 'markNotificationsRead')->name('notifications.read');
     });
 
@@ -891,6 +906,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::get('/profile/data', [ProfileController::class, 'data'])->name('profile.data');
     Route::post('/profile/update', [ProfileController::class, 'update'])->name('profile.update.post');
+    Route::post('/profile/business', [ProfileController::class, 'updateBusinessDetails'])->name('profile.business.update');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::post('/profile/photo', [ProfileController::class, 'updatePhoto'])->name('profile.photo.update');
     Route::delete('/profile/photo', [ProfileController::class, 'destroyPhoto'])->name('profile.photo.destroy');
