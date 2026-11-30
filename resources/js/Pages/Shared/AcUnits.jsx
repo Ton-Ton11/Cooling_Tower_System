@@ -3,6 +3,8 @@ import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
 import AcBrandSelect from "../../Components/AcBrandSelect";
 import GcashPaymentCard from "../../Components/GcashPaymentCard";
+import WarrantyTiersEditor from "../../Components/WarrantyTiersEditor";
+import WarrantyTiersDisplay from "../../Components/WarrantyTiersDisplay";
 import {
     AC_MOTOR_TYPE_OPTIONS,
     AC_STATUS_OPTIONS,
@@ -262,7 +264,8 @@ const createEmptyForm = (defaultBrand = '', defaultType = '', defaultMotorType =
     purchase_price: "",
     selling_price: "",
     purchase_date: toInputDate(new Date()),
-    warranty_period: "12",
+    warranty_period: "0",
+    warranty_tiers: [],
     status: "Available",
 });
 
@@ -1182,8 +1185,24 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
         setAddUnitModal(true);
     };
 
+    const sanitizeWarrantyTiersForSubmit = (tiers) =>
+        (Array.isArray(tiers) ? tiers : [])
+            .filter((t) => t && String(t.label || "").trim() !== "")
+            .map((t) => ({
+                type: t.type || undefined,
+                label: String(t.label || "").trim(),
+                duration_value: Math.max(1, parseInt(t.duration_value, 10) || 1),
+                duration_unit: ["days", "months", "years"].includes(t.duration_unit)
+                    ? t.duration_unit
+                    : "years",
+                ...(String(t.notes || "").trim()
+                    ? { notes: String(t.notes).trim() }
+                    : {}),
+            }));
+
     const handleAddUnit = async () => {
         try {
+            const cleanTiers = sanitizeWarrantyTiersForSubmit(unitForm.warranty_tiers);
             const payload = {
                 brand: unitForm.brand.trim(),
                 model: unitForm.model.trim(),
@@ -1196,13 +1215,17 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                 purchase_price: parseFloat(unitForm.purchase_price) || 0,
                 selling_price: unitForm.selling_price ? parseFloat(unitForm.selling_price) : null,
                 purchase_date: unitForm.purchase_date,
-                warranty_period: parseInt(unitForm.warranty_period) || 12,
+                warranty_tiers: cleanTiers,
                 status: unitForm.status || 'Available',
             };
             if (unitImageFile) {
                 const fd = new FormData();
                 Object.entries(payload).forEach(([k, v]) => {
-                    if (v !== null && v !== undefined) fd.append(k, String(v));
+                    if (k === 'warranty_tiers') {
+                        fd.append('warranty_tiers', JSON.stringify(v));
+                    } else if (v !== null && v !== undefined) {
+                        fd.append(k, String(v));
+                    }
                 });
                 fd.append('unit_image', unitImageFile);
                 await window.axios.post(ep.acUnits, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
@@ -1225,6 +1248,7 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
     const handleEditUnit = async () => {
         if (!editUnitTarget) return;
         try {
+            const cleanTiers = sanitizeWarrantyTiersForSubmit(editUnitForm.warranty_tiers);
             const payload = {
                 brand: editUnitForm.brand.trim(),
                 model: editUnitForm.model.trim(),
@@ -1237,13 +1261,17 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                 purchase_price: parseFloat(editUnitForm.purchase_price) || 0,
                 selling_price: editUnitForm.selling_price ? parseFloat(editUnitForm.selling_price) : null,
                 purchase_date: editUnitForm.purchase_date,
-                warranty_period: parseInt(editUnitForm.warranty_period) || 12,
+                warranty_tiers: cleanTiers,
                 status: editUnitForm.status || 'Available',
             };
             if (editUnitImageFile) {
                 const fd = new FormData();
                 Object.entries(payload).forEach(([k, v]) => {
-                    if (v !== null && v !== undefined) fd.append(k, String(v));
+                    if (k === 'warranty_tiers') {
+                        fd.append('warranty_tiers', JSON.stringify(v));
+                    } else if (v !== null && v !== undefined) {
+                        fd.append(k, String(v));
+                    }
                 });
                 fd.append('unit_image', editUnitImageFile);
                 await window.axios.post(ep.updateAcUnit(editUnitTarget.ac_unit_id), fd, { headers: { 'Content-Type': 'multipart/form-data' } });
@@ -1974,7 +2002,12 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                                                         <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>₱{(u.purchase_price || 0).toLocaleString()}</td>
                                                         <td style={{ ...tdStyle, fontSize: 13, fontWeight: 700, color: '#0F172A' }}>₱{soldPriceVal.toLocaleString()}</td>
                                                         <td style={{ ...tdStyle, fontSize: 12, fontWeight: 700, color: '#16A34A' }}>+₱{profitVal.toLocaleString()}</td>
-                                                        <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>{u.warranty_period} mo</td>
+                                                        <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>
+                                                            <WarrantyTiersDisplay
+                                                                tiers={u.warranty_tiers_evaluated?.length ? u.warranty_tiers_evaluated : u.warranty_tiers}
+                                                                compact
+                                                            />
+                                                        </td>
                                                         <td
                                                             className="sticky-action-col"
                                                             style={{
@@ -2005,7 +2038,8 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                                                                             purchase_price: String(u.purchase_price ?? ""),
                                                                             selling_price: u.selling_price ? String(u.selling_price) : "",
                                                                             purchase_date: toInputDate(u.purchase_date),
-                                                                            warranty_period: String(u.warranty_period ?? "12"),
+                                                                            warranty_period: String(u.warranty_period ?? "0"),
+                                                                            warranty_tiers: Array.isArray(u.warranty_tiers) ? u.warranty_tiers.map(t => ({ ...t })) : [],
                                                                             status: u.status === 'Installed' ? 'Sold' : (u.status ?? "Available"),
                                                                         });
                                                                     }}
@@ -2483,7 +2517,12 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                                                     <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>{u.refrigerant_type}</td>
                                                     <td style={{ ...tdStyle, fontSize: 12 }}>₱{u.purchase_price.toLocaleString()}</td>
                                                     <td style={{ ...tdStyle, fontSize: 12, fontWeight: 600, color: '#16A34A' }}>₱{u.selling_price ? u.selling_price.toLocaleString() : '—'}</td>
-                                                    <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>{u.warranty_period} mo</td>
+                                                    <td style={{ ...tdStyle, fontSize: 12, color: '#64748B' }}>
+                                                        <WarrantyTiersDisplay
+                                                            tiers={u.warranty_tiers_evaluated?.length ? u.warranty_tiers_evaluated : u.warranty_tiers}
+                                                            compact
+                                                        />
+                                                    </td>
 
                                                     {/* Arrival tracker column (when on Order Base view) */}
                                                     {mainTab === 'order' && (
@@ -2556,7 +2595,8 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                                                                         purchase_price: String(u.purchase_price ?? ""),
                                                                         selling_price: u.selling_price ? String(u.selling_price) : "",
                                                                         purchase_date: toInputDate(u.purchase_date),
-                                                                        warranty_period: String(u.warranty_period ?? "12"),
+                                                                        warranty_period: String(u.warranty_period ?? "0"),
+                                                                        warranty_tiers: Array.isArray(u.warranty_tiers) ? u.warranty_tiers.map(t => ({ ...t })) : [],
                                                                         status: u.status === 'Installed' ? 'Sold' : (u.status ?? "Available"),
                                                                     });
                                                                 }}>
@@ -3631,16 +3671,18 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                             <input type="date" className="input-field" required value={unitForm.purchase_date} onChange={e => setUnitForm(p => ({ ...p, purchase_date: e.target.value }))} />
                         </div>
                         <div>
-                            <p className="section-label" style={{ marginBottom: 5 }}>Warranty (Months) *</p>
-                            <input type="number" className="input-field" required value={unitForm.warranty_period} onChange={e => setUnitForm(p => ({ ...p, warranty_period: e.target.value }))} />
-                        </div>
-                        <div style={{ gridColumn: '1 / -1' }}>
                             <p className="section-label" style={{ marginBottom: 5 }}>Status *</p>
                             <select className="input-field" value={unitForm.status} onChange={e => setUnitForm(p => ({ ...p, status: e.target.value }))}>
                                 {AC_STATUS_OPTIONS.map(opt => (
                                     <option key={opt} value={opt}>{opt}</option>
                                 ))}
                             </select>
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            <WarrantyTiersEditor
+                                value={unitForm.warranty_tiers || []}
+                                onChange={(nextTiers) => setUnitForm(p => ({ ...p, warranty_tiers: nextTiers }))}
+                            />
                         </div>
                         <div style={{ gridColumn: '1 / -1' }}>
                             <label htmlFor="add-ac-unit-image" className="section-label" style={{ display: 'block', marginBottom: 5 }}>
@@ -3794,16 +3836,18 @@ function AcUnits({ addToast, onDataChanged, endpoints, currentUser }) {
                             <input type="date" className="input-field" required value={editUnitForm.purchase_date} onChange={e => setEditUnitForm(p => ({ ...p, purchase_date: e.target.value }))} />
                         </div>
                         <div>
-                            <p className="section-label" style={{ marginBottom: 5 }}>Warranty (Months) *</p>
-                            <input type="number" className="input-field" required value={editUnitForm.warranty_period} onChange={e => setEditUnitForm(p => ({ ...p, warranty_period: e.target.value }))} />
-                        </div>
-                        <div style={{ gridColumn: '1 / -1' }}>
                             <p className="section-label" style={{ marginBottom: 5 }}>Status *</p>
                             <select className="input-field" value={editUnitForm.status} onChange={e => setEditUnitForm(p => ({ ...p, status: e.target.value }))}>
                                 {AC_STATUS_OPTIONS.map(opt => (
                                     <option key={opt} value={opt}>{opt}</option>
                                 ))}
                             </select>
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            <WarrantyTiersEditor
+                                value={editUnitForm.warranty_tiers || []}
+                                onChange={(nextTiers) => setEditUnitForm(p => ({ ...p, warranty_tiers: nextTiers }))}
+                            />
                         </div>
                         <div style={{ gridColumn: '1 / -1' }}>
                             <label htmlFor="edit-ac-unit-image" className="section-label" style={{ display: 'block', marginBottom: 5 }}>

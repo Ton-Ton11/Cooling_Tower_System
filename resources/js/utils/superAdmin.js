@@ -20,6 +20,10 @@ export const SUPER_ADMIN_ENDPOINTS = {
     restoreStaff: (userId) => `/super-admin/staff/${userId}/reactivate`,
     businessCustomers: "/super-admin/customers/business",
     verifyBusinessCustomer: (userId) => `/super-admin/customers/${userId}/verify`,
+    myCustomers: "/super-admin/my-customers",
+    myCustomerDetail: (customerId) => `/super-admin/my-customers/${customerId}`,
+    calendarSummary: "/super-admin/calendar-summary",
+    updateForecastDate: (forecastId) => `/super-admin/calendar-summary/forecasts/${forecastId}`,
 
     // Technician Teams
     teams: "/super-admin/teams",
@@ -177,6 +181,10 @@ export const MANAGER_ENDPOINTS = {
     reportBooking: (bookingId) => `/manager/bookings/${bookingId}/report`,
     businessCustomers: "/manager/customers/business",
     verifyBusinessCustomer: (userId) => `/manager/customers/${userId}/verify`,
+    myCustomers: "/manager/my-customers",
+    myCustomerDetail: (customerId) => `/manager/my-customers/${customerId}`,
+    calendarSummary: "/manager/calendar-summary",
+    updateForecastDate: (forecastId) => `/manager/calendar-summary/forecasts/${forecastId}`,
     disabledDates: "/manager/disabled-dates",
     storeDisabledDate: "/manager/disabled-dates",
     deleteDisabledDate: (id) => `/manager/disabled-dates/${id}`,
@@ -256,6 +264,10 @@ export const ADMIN_ASSISTANT_ENDPOINTS = {
     restoreStaff: (userId) => `/admin-assistant/staff/${userId}/reactivate`,
     businessCustomers: "/admin-assistant/customers/business",
     verifyBusinessCustomer: (userId) => `/admin-assistant/customers/${userId}/verify`,
+    myCustomers: "/admin-assistant/my-customers",
+    myCustomerDetail: (customerId) => `/admin-assistant/my-customers/${customerId}`,
+    calendarSummary: "/admin-assistant/calendar-summary",
+    updateForecastDate: (forecastId) => `/admin-assistant/calendar-summary/forecasts/${forecastId}`,
 
     // Dynamic Roles
     roles: "/admin-assistant/roles",
@@ -412,6 +424,8 @@ export const TOOLS_MAN_ENDPOINTS = {
     deleteSparePart: (id) => `/tools-man/spare-parts/${id}`,
     announcements: "/tools-man/announcements",
     deleteAnnouncement: (id) => `/tools-man/announcements/${id}`,
+    myCustomers: "/tools-man/my-customers",
+    myCustomerDetail: (customerId) => `/tools-man/my-customers/${customerId}`,
 };
 
 // ── Technician Endpoints ─────────────────────────────────────────────────────
@@ -436,6 +450,10 @@ export const TECHNICIAN_ENDPOINTS = {
     bookingChecklistTemplates: (bookingId) => `/technician/bookings/${bookingId}/checklist-templates`,
     announcements: "/technician/announcements",
     performance: "/technician/performance",
+    myCustomers: "/technician/my-customers",
+    myCustomerDetail: (customerId) => `/technician/my-customers/${customerId}`,
+    calendarSummary: "/technician/calendar-summary",
+    updateForecastDate: (forecastId) => `/technician/calendar-summary/forecasts/${forecastId}`,
 };
 
 // ── Head Technician Endpoints ────────────────────────────────────────────────
@@ -469,6 +487,10 @@ export const HEAD_TECHNICIAN_ENDPOINTS = {
     bookingChecklistTemplates: (bookingId) => `/head-technician/bookings/${bookingId}/checklist-templates`,
     announcements: "/head-technician/announcements",
     performance: "/head-technician/performance",
+    myCustomers: "/head-technician/my-customers",
+    myCustomerDetail: (customerId) => `/head-technician/my-customers/${customerId}`,
+    calendarSummary: "/head-technician/calendar-summary",
+    updateForecastDate: (forecastId) => `/head-technician/calendar-summary/forecasts/${forecastId}`,
 };
 
 // ── Customer Endpoints ───────────────────────────────────────────────────────
@@ -933,6 +955,12 @@ export function normalizeAcUnit(unit) {
         selling_price: sellingPrice,
         purchase_date: unit.purchase_date,
         warranty_period: asNumber(unit?.warranty_period),
+        warranty_tiers: Array.isArray(unit?.warranty_tiers) ? unit.warranty_tiers : [],
+        warranty_tiers_evaluated: Array.isArray(unit?.warranty_tiers_evaluated) ? unit.warranty_tiers_evaluated : [],
+        has_warranty: typeof unit?.has_warranty === 'boolean'
+            ? unit.has_warranty
+            : (Array.isArray(unit?.warranty_tiers) ? unit.warranty_tiers.length > 0 : asNumber(unit?.warranty_period) > 0),
+        warranty_overall_status: unit.warranty_overall_status || (unit.warranty_status || 'None'),
         warranty_start_date: unit.warranty_start_date || null,
         warranty_expiry_date: unit.warranty_expiry_date || null,
         warranty_days_left: unit.warranty_days_left !== undefined && unit.warranty_days_left !== null ? Number(unit.warranty_days_left) : null,

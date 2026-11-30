@@ -9,10 +9,14 @@ import Checklists from '../Shared/Checklists';
 import Announcements from '../Shared/Announcements';
 import OcularInspections from './OcularInspections';
 import ItemOrders from './ItemOrders';
+import MyCustomers from '../Shared/MyCustomers';
+import CalendarSummary from '../Shared/CalendarSummary';
 import { ADMIN_ASSISTANT_ENDPOINTS } from '../../utils/superAdmin';
 
 const ic = {
     dashboard: "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
+    calendar_summary: "M8 2v4 M16 2v4 M3 10h18 M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z",
+    my_customers: "M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2 M9 11a4 4 0 100-8 4 4 0 000 8z M23 21v-2a4 4 0 00-3-3.87 M16 3.13a4 4 0 010 7.75",
     item_orders: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4",
     checklists: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4",
     ocular: "M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z",
@@ -26,6 +30,8 @@ const ic = {
 
 const navItems = [
     { id: "dashboard", label: "Dashboard", icon: ic.dashboard },
+    { id: "calendar_summary", label: "Calendar Summary", icon: ic.calendar_summary },
+    { id: "my_customers", label: "My Customers", icon: ic.my_customers },
     { id: "checklists", label: "Checklists", icon: ic.checklists },
     { id: "item_orders", label: "Item Orders", icon: ic.item_orders },
     { id: "ocular", label: "Ocular Inspections", icon: ic.ocular },
@@ -51,6 +57,20 @@ export default function Dashboard() {
                 dashboardData={dashboardData}
                 isLoading={dashboardLoading}
                 onRefresh={() => refreshDashboardData(true)}
+            />
+        ),
+        calendar_summary: (
+            <CalendarSummary
+                key={`aa-calendar-${navNonce || 0}`}
+                addToast={addToast}
+                endpoints={ADMIN_ASSISTANT_ENDPOINTS}
+            />
+        ),
+        my_customers: (
+            <MyCustomers
+                key={`aa-customers-${navNonce || 0}`}
+                addToast={addToast}
+                endpoints={ADMIN_ASSISTANT_ENDPOINTS}
             />
         ),
         checklists: (

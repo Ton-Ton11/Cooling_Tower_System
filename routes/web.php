@@ -51,6 +51,8 @@ use App\Http\Controllers\Shared\ReceiptController;
 use App\Http\Controllers\Shared\TechnicianTeamController;
 use App\Http\Controllers\Shared\ChecklistTemplateController;
 use App\Http\Controllers\Shared\ToolChecklistController;
+use App\Http\Controllers\Shared\CustomerMasterlistController;
+use App\Http\Controllers\Shared\CalendarSummaryController;
 use App\Http\Controllers\Shared\LocationAutocompleteController;
 use App\Http\Controllers\HeadTechnician\HeadTechnicianDashboardController;
 use App\Http\Controllers\UserPresenceController;
@@ -357,6 +359,16 @@ Route::prefix('super-admin')
             Route::get('/catalog/settings', 'getSettings')->name('catalog.settings');
             Route::patch('/catalog/settings', 'updateSettings')->name('catalog.settings.update');
         });
+
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
+
+        Route::controller(CalendarSummaryController::class)->group(function () {
+            Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
+            Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+        });
     });
 
 // ══════════════════════════════════════════════════════════════════
@@ -494,6 +506,16 @@ Route::prefix('manager')
             // Catalog & Booking Settings
             Route::get('/catalog/settings', 'getSettings')->name('catalog.settings');
             Route::patch('/catalog/settings', 'updateSettings')->name('catalog.settings.update');
+        });
+
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
+
+        Route::controller(CalendarSummaryController::class)->group(function () {
+            Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
+            Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
         });
     });
 
@@ -674,6 +696,16 @@ Route::prefix('admin-assistant')
             Route::post('/announcements', 'storeAnnouncement')->name('announcements.store');
             Route::delete('/announcements/{announcementId}', 'destroyAnnouncement')->name('announcements.destroy');
         });
+
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
+
+        Route::controller(CalendarSummaryController::class)->group(function () {
+            Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
+            Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+        });
     });
 
 // ══════════════════════════════════════════════════════════════════
@@ -751,6 +783,12 @@ Route::prefix('tools-man')
             Route::post('/announcements', 'storeAnnouncement')->name('announcements.store');
             Route::delete('/announcements/{announcementId}', 'destroyAnnouncement')->name('announcements.destroy');
         });
+
+        // My Customers Masterlist (Tools Man allowed; Calendar Summary intentionally excluded)
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
     });
 
 // ══════════════════════════════════════════════════════════════════
@@ -798,6 +836,16 @@ Route::prefix('technician')
 
         Route::controller(TechnicianPerformanceController::class)->group(function () {
             Route::get('/performance', 'performanceIndex')->name('performance.index');
+        });
+
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
+
+        Route::controller(CalendarSummaryController::class)->group(function () {
+            Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
+            Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
         });
     });
 
@@ -861,6 +909,16 @@ Route::prefix('head-technician')
 
         Route::controller(TechnicianPerformanceController::class)->group(function () {
             Route::get('/performance', 'performanceIndex')->name('performance.index');
+        });
+
+        Route::controller(CustomerMasterlistController::class)->group(function () {
+            Route::get('/my-customers', 'index')->name('my-customers.index');
+            Route::get('/my-customers/{customerId}', 'show')->name('my-customers.show');
+        });
+
+        Route::controller(CalendarSummaryController::class)->group(function () {
+            Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
+            Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
         });
     });
 
@@ -942,6 +1000,21 @@ Route::middleware(['auth'])
         Route::post('/evaluate-reminders', 'triggerReminderEvaluation')->name('evaluate');
         Route::match(['get', 'post'], '/warranty/track', 'trackAcWarranty')->name('warranty.track');
         Route::post('/warranty/{acUnitId}/status', 'updateAcUnitWarrantyStatus')->name('warranty.status');
+    });
+
+// Shared Role-Enforced Endpoints for My Customers & Calendar Summary
+Route::middleware(['auth', 'role:1,2,3,4,5,7'])
+    ->controller(CustomerMasterlistController::class)
+    ->group(function () {
+        Route::get('/my-customers', 'index')->name('shared.my-customers.index');
+        Route::get('/my-customers/{customerId}', 'show')->name('shared.my-customers.show');
+    });
+
+Route::middleware(['auth', 'role:1,2,3,5,7'])
+    ->controller(CalendarSummaryController::class)
+    ->group(function () {
+        Route::get('/calendar-summary', 'index')->name('shared.calendar-summary.index');
+        Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('shared.calendar-summary.forecasts.update');
     });
 
 // ══════════════════════════════════════════════════════════════════

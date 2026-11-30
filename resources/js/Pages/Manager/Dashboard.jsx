@@ -10,11 +10,15 @@ import Announcements from '../Shared/Announcements';
 import Performance from '../Shared/Performance';
 import CertificateMonitoring from '../Shared/CertificateMonitoring';
 import CustomerReports from '../Shared/CustomerReports';
+import MyCustomers from '../Shared/MyCustomers';
+import CalendarSummary from '../Shared/CalendarSummary';
 import { MANAGER_ENDPOINTS } from '../../utils/superAdmin';
 
 const ic = {
     dashboard: "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
     bookings: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    calendar_summary: "M8 2v4 M16 2v4 M3 10h18 M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z",
+    my_customers: "M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2 M9 11a4 4 0 100-8 4 4 0 000 8z M23 21v-2a4 4 0 00-3-3.87 M16 3.13a4 4 0 010 7.75",
     checklists: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4",
     business: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
     sales: "M18 20V10 M12 20V4 M6 20v-6",
@@ -29,6 +33,8 @@ const ic = {
 const navItems = [
     { id: "dashboard", label: "Dashboard", icon: ic.dashboard },
     { id: "bookings", label: "Bookings", icon: ic.bookings },
+    { id: "calendar_summary", label: "Calendar Summary", icon: ic.calendar_summary },
+    { id: "my_customers", label: "My Customers", icon: ic.my_customers },
     { id: "checklists", label: "Checklists", icon: ic.checklists },
     { id: "business_customer", label: "Business Customer", icon: ic.business },
     { id: "reports", label: "Customer Reports & Chat", icon: ic.reports },
@@ -59,6 +65,20 @@ export default function Dashboard() {
                 endpoints={MANAGER_ENDPOINTS}
                 navMeta={navMeta}
                 defaultTab="All"
+            />
+        ),
+        calendar_summary: (
+            <CalendarSummary
+                key={`manager-calendar-${navNonce || 0}`}
+                addToast={addToast}
+                endpoints={MANAGER_ENDPOINTS}
+            />
+        ),
+        my_customers: (
+            <MyCustomers
+                key={`manager-customers-${navNonce || 0}`}
+                addToast={addToast}
+                endpoints={MANAGER_ENDPOINTS}
             />
         ),
         checklists: (

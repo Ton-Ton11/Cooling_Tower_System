@@ -32,6 +32,9 @@ class ServiceForecast extends Model
         'recommendation_reason',
         'reminder_sent_at',
         'alert_acknowledged_at',
+        'manually_adjusted_by',
+        'manually_adjusted_at',
+        'adjustment_note',
     ];
 
     protected $casts = [
@@ -48,6 +51,8 @@ class ServiceForecast extends Model
         'last_reminded_due_date' => 'date',
         'reminder_sent_at' => 'datetime',
         'alert_acknowledged_at' => 'datetime',
+        'manually_adjusted_by' => 'integer',
+        'manually_adjusted_at' => 'datetime',
     ];
 
     public function customer()
@@ -63,5 +68,10 @@ class ServiceForecast extends Model
     public function recommendedService()
     {
         return $this->belongsTo(Service::class, 'recommended_service_id', 'service_id');
+    }
+
+    public function adjustedBy()
+    {
+        return $this->belongsTo(User::class, 'manually_adjusted_by', 'user_id');
     }
 }

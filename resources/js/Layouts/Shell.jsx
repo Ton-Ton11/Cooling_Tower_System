@@ -20,6 +20,8 @@ import ServiceCatalog from "../Pages/Shared/ServiceCatalog";
 import TeamManagement from "../Pages/Shared/TeamManagement";
 import CertificateMonitoring from "../Pages/Shared/CertificateMonitoring";
 import CustomerReports from "../Pages/Shared/CustomerReports";
+import MyCustomers from "../Pages/Shared/MyCustomers";
+import CalendarSummary from "../Pages/Shared/CalendarSummary";
 import UserProfileSettings from "../Pages/Shared/UserProfileSettings";
 import UserHistory from "../Pages/Shared/UserHistory";
 import { recordUserActivity } from "../utils/userActivityHistory";
@@ -184,6 +186,20 @@ function Shell() {
                 addToast={addToast}
                 onDataChanged={handleDataChanged}
                 defaultTab="All"
+            />
+        ),
+        calendar_summary: (
+            <CalendarSummary
+                key={`superadmin-calendar-${navNonce}`}
+                addToast={addToast}
+                endpoints={SUPER_ADMIN_ENDPOINTS}
+            />
+        ),
+        my_customers: (
+            <MyCustomers
+                key={`superadmin-customers-${navNonce}`}
+                addToast={addToast}
+                endpoints={SUPER_ADMIN_ENDPOINTS}
             />
         ),
         business_customer: (

@@ -1929,7 +1929,7 @@ class CustomerBookingController extends Controller
                 default => 'Pending Installation Schedule',
             };
 
-            $orderId = DB::table('ac_unit_orders')->insertGetId([
+            $orderInsertPayload = [
                 'ocular_booking_id' => $ocularBooking->booking_id,
                 'installation_booking_id' => null,
                 'client_id' => $userId,
@@ -1955,7 +1955,15 @@ class CustomerBookingController extends Controller
                 'notes' => $notes,
                 'created_at' => now(),
                 'updated_at' => now(),
-            ]);
+            ];
+            if (Schema::hasColumn('ac_unit_orders', 'warranty_tiers_snapshot')) {
+                $snapshotTiers = app(\App\Services\WarrantyTierService::class)->resolveStoredTiers(
+                    $acUnit->warranty_tiers ?? null,
+                    (int) ($acUnit->warranty_period ?? 0)
+                );
+                $orderInsertPayload['warranty_tiers_snapshot'] = json_encode($snapshotTiers);
+            }
+            $orderId = DB::table('ac_unit_orders')->insertGetId($orderInsertPayload);
 
             if ($acUnit->status === 'Available') {
                 DB::table('ac_units_inventory')

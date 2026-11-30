@@ -16,6 +16,7 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
 
         $forecasting = app(\App\Services\ForecastingService::class);
         $forecasting->syncExpiredAcWarrantiesAndReleaseParts();
+        $warrantyService = app(\App\Services\WarrantyTierService::class);
 
         $units = DB::table('ac_units_inventory')->orderBy('brand')->orderBy('model')->get();
 
@@ -40,7 +41,7 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
             ->groupBy('reserved_for_ac_unit_id');
 
         return response()->json([
-            'data' => $units->map(function ($unit) use ($salesByUnitId, $reservedPartsByUnitId) {
+            'data' => $units->map(function ($unit) use ($salesByUnitId, $reservedPartsByUnitId, $warrantyService) {
                 $sale = $salesByUnitId->get($unit->ac_unit_id);
                 $reservedParts = collect($reservedPartsByUnitId->get($unit->ac_unit_id, []))->map(fn ($p) => [
                     'item_id'            => (int) $p->item_id,
@@ -52,29 +53,48 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
                     'quantity'           => (int) $p->quantity_on_hand,
                 ])->values()->all();
 
-                $wStart = $unit->warranty_start_date ?? ($sale?->warranty_start_date ?? null);
-                $wExpiry = $unit->warranty_expiry_date ?? ($sale?->warranty_expiry_date ?? null);
-                $wDaysLeft = $wExpiry ? (int) now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($wExpiry)->startOfDay(), false) : null;
-                $wStatus = $unit->warranty_status ?? ($wDaysLeft !== null ? ($wDaysLeft < 0 ? 'Expired' : ($wDaysLeft <= 30 ? 'Expiring Soon' : 'Active')) : 'Not Activated');
+                $configuredTiers = $warrantyService->resolveStoredTiers(
+                    $unit->warranty_tiers ?? null,
+                    (int) ($unit->warranty_period ?? 0)
+                );
+                $activeTiersSource = ($sale && property_exists($sale, 'warranty_tiers_snapshot') && $sale->warranty_tiers_snapshot !== null)
+                    ? $warrantyService->resolveStoredTiers($sale->warranty_tiers_snapshot, null)
+                    : $configuredTiers;
+
+                $wStart = $unit->warranty_start_date ?? ($sale?->warranty_start_date ?? ($sale?->sold_at ? \Carbon\Carbon::parse($sale->sold_at)->toDateString() : null));
+                $evaluated = $warrantyService->evaluateTiers($activeTiersSource, $wStart);
+
+                $wExpiry = $evaluated['overall_expiry_date'] ?? ($unit->warranty_expiry_date ?? ($sale?->warranty_expiry_date ?? null));
+                $wDaysLeft = $evaluated['overall_days_left']
+                    ?? ($wExpiry ? (int) now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($wExpiry)->startOfDay(), false) : null);
+                $wStatus = ! $evaluated['has_warranty']
+                    ? 'None'
+                    : ($wStart !== null
+                        ? $evaluated['overall_status']
+                        : ($unit->warranty_status ?? 'Not Activated'));
 
                 return [
-                    'ac_unit_id'           => (int) $unit->ac_unit_id,
-                    'brand'                => $unit->brand,
-                    'model'                => $unit->model,
-                    'serial_number'        => $unit->serial_number,
-                    'horsepower'           => (float) $unit->horsepower,
-                    'ac_type'              => $unit->ac_type,
-                    'motor_type'           => in_array($unit->motor_type ?? '', self::AC_MOTOR_TYPES, true) ? $unit->motor_type : 'Inverter',
-                    'refrigerant_type'     => $unit->refrigerant_type,
-                    'supplier'             => $unit->supplier,
-                    'purchase_price'       => (float) $unit->purchase_price,
-                    'selling_price'        => $unit->selling_price !== null ? (float) $unit->selling_price : null,
-                    'purchase_date'        => $unit->purchase_date,
-                    'warranty_period'      => (int) $unit->warranty_period,
-                    'warranty_start_date'  => $wStart,
-                    'warranty_expiry_date' => $wExpiry,
-                    'warranty_days_left'   => $wDaysLeft,
-                    'warranty_status'      => $wStatus,
+                    'ac_unit_id'               => (int) $unit->ac_unit_id,
+                    'brand'                    => $unit->brand,
+                    'model'                    => $unit->model,
+                    'serial_number'            => $unit->serial_number,
+                    'horsepower'               => (float) $unit->horsepower,
+                    'ac_type'                  => $unit->ac_type,
+                    'motor_type'               => in_array($unit->motor_type ?? '', self::AC_MOTOR_TYPES, true) ? $unit->motor_type : 'Inverter',
+                    'refrigerant_type'         => $unit->refrigerant_type,
+                    'supplier'                 => $unit->supplier,
+                    'purchase_price'           => (float) $unit->purchase_price,
+                    'selling_price'            => $unit->selling_price !== null ? (float) $unit->selling_price : null,
+                    'purchase_date'            => $unit->purchase_date,
+                    'warranty_period'          => (int) $unit->warranty_period,
+                    'warranty_tiers'           => $configuredTiers,
+                    'warranty_tiers_evaluated' => $evaluated['tiers'],
+                    'has_warranty'             => $evaluated['has_warranty'],
+                    'warranty_overall_status'  => $evaluated['overall_status'],
+                    'warranty_start_date'      => $wStart,
+                    'warranty_expiry_date'     => $wExpiry,
+                    'warranty_days_left'       => $wDaysLeft,
+                    'warranty_status'          => $wStatus,
                     'reserved_spare_parts' => $reservedParts,
                     'status'               => $unit->status,
                     'expected_arrival'     => $unit->expected_arrival ?? null,
@@ -114,13 +134,27 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
             'purchase_price' => ['required', 'numeric', 'min:0'],
             'selling_price' => ['nullable', 'numeric', 'min:0'],
             'purchase_date' => ['required', 'date'],
-            'warranty_period' => ['required', 'integer', 'min:0'],
+            'warranty_period' => ['nullable', 'integer', 'min:0'],
             'status' => ['required', Rule::in(self::AC_STATUSES)],
             'expected_arrival' => ['nullable', 'date', 'after_or_equal:today'],
             'unit_image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:5120'],
         ]);
 
+        $warrantyService = app(\App\Services\WarrantyTierService::class);
         $insertData = collect($validated)->except(['unit_image'])->all();
+
+        $normalizedTiers = null;
+        if ($request->has('warranty_tiers')) {
+            $parsedTiers = $warrantyService->parseInput($request->input('warranty_tiers'));
+            $normalizedTiers = $warrantyService->validateAndNormalize($parsedTiers ?? []);
+            if (Schema::hasColumn('ac_units_inventory', 'warranty_tiers')) {
+                $insertData['warranty_tiers'] = json_encode($normalizedTiers);
+            }
+            $insertData['warranty_period'] = $warrantyService->computeMaxDurationMonths($normalizedTiers);
+        } else {
+            $insertData['warranty_period'] = (int) ($validated['warranty_period'] ?? 0);
+        }
+
         if ($request->hasFile('unit_image')) {
             $insertData['image_path'] = $request->file('unit_image')->store('ac_units', 'public');
         }
@@ -132,7 +166,7 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
 
         if (($validated['status'] ?? '') === 'Sold') {
             app(\App\Services\ForecastingService::class)->activateAcUnitWarrantyForecast((int) $unitId, [
-                'warranty_period' => (int) $validated['warranty_period'],
+                'warranty_period' => (int) $insertData['warranty_period'],
             ]);
         }
 
@@ -142,9 +176,17 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
             sprintf('Created AC unit %s %s.', $validated['brand'], $validated['model'])
         );
 
+        $createdUnit = DB::table('ac_units_inventory')->where('ac_unit_id', $unitId)->first();
+        if ($createdUnit) {
+            $createdUnit->warranty_tiers = $warrantyService->resolveStoredTiers(
+                $createdUnit->warranty_tiers ?? null,
+                (int) ($createdUnit->warranty_period ?? 0)
+            );
+        }
+
         return response()->json([
             'message' => 'AC unit created successfully.',
-            'data' => DB::table('ac_units_inventory')->where('ac_unit_id', $unitId)->first(),
+            'data' => $createdUnit,
         ], 201);
     }
 
@@ -185,6 +227,7 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
             'unit_image'           => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:5120'],
         ]);
 
+        $warrantyService = app(\App\Services\WarrantyTierService::class);
         $unitColumns = [
             'brand', 'model', 'serial_number', 'horsepower', 'ac_type', 'motor_type',
             'refrigerant_type', 'supplier', 'purchase_price', 'selling_price',
@@ -192,6 +235,14 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
             'status', 'expected_arrival',
         ];
         $unitUpdate = array_intersect_key($validated, array_flip($unitColumns));
+        if ($request->has('warranty_tiers')) {
+            $parsedTiers = $warrantyService->parseInput($request->input('warranty_tiers'));
+            $normalizedTiers = $warrantyService->validateAndNormalize($parsedTiers ?? []);
+            if (Schema::hasColumn('ac_units_inventory', 'warranty_tiers')) {
+                $unitUpdate['warranty_tiers'] = json_encode($normalizedTiers);
+            }
+            $unitUpdate['warranty_period'] = $warrantyService->computeMaxDurationMonths($normalizedTiers);
+        }
         if ($request->hasFile('unit_image')) {
             $unitUpdate['image_path'] = $request->file('unit_image')->store('ac_units', 'public');
         }
@@ -218,9 +269,9 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
                 $purchasePrice = (float) ($updatedUnit->purchase_price ?? 0);
                 $profit = round($sellingPrice - $purchasePrice, 2);
                 $paymentMethod = $validated['payment_method'] ?? 'Cash';
-                $warrantyPeriod = isset($validated['warranty_period'])
-                    ? (int) $validated['warranty_period']
-                    : (int) ($updatedUnit->warranty_period ?? 12);
+                $warrantyPeriod = array_key_exists('warranty_period', $unitUpdate)
+                    ? (int) $unitUpdate['warranty_period']
+                    : (int) ($updatedUnit->warranty_period ?? 0);
 
                 $clientId = $validated['client_id'] ?? null;
                 $customerUser = null;
@@ -348,6 +399,13 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
                     if (Schema::hasColumn('inventory_sales', 'motor_type')) {
                         $salePayload['motor_type'] = in_array($updatedUnit->motor_type ?? '', self::AC_MOTOR_TYPES, true) ? $updatedUnit->motor_type : 'Inverter';
                     }
+                    if (Schema::hasColumn('inventory_sales', 'warranty_tiers_snapshot')) {
+                        $snapshotTiers = app(\App\Services\WarrantyTierService::class)->resolveStoredTiers(
+                            $updatedUnit->warranty_tiers ?? null,
+                            (int) ($updatedUnit->warranty_period ?? 0)
+                        );
+                        $salePayload['warranty_tiers_snapshot'] = json_encode($snapshotTiers);
+                    }
 
                     $existingSale = DB::table('inventory_sales')
                         ->where('sale_type', 'ac_unit')
@@ -407,6 +465,12 @@ class SuperAdminAcUnitController extends SuperAdminBaseController
         );
 
         $freshUnit = DB::table('ac_units_inventory')->where('ac_unit_id', $acUnitId)->first();
+        if ($freshUnit) {
+            $freshUnit->warranty_tiers = $warrantyService->resolveStoredTiers(
+                $freshUnit->warranty_tiers ?? null,
+                (int) ($freshUnit->warranty_period ?? 0)
+            );
+        }
 
         return response()->json([
             'message'           => $isBeingSold ? 'AC unit sale recorded in Sales & Records and warranty spare parts reserved.' : 'AC unit updated successfully.',

@@ -637,17 +637,33 @@ class ForecastingService
 
         $cutoff = $allowTodayEndGrace ? $now->copy()->addMinutes(5) : $now;
 
+        // If staff manually adjusted the forecasted date to an already-past date (e.g. overdue tracking),
+        // preserve that manual date instead of auto-rolling it 90 days forward.
+        $preserveManualPastDate = $forecast->manually_adjusted_at !== null
+            && $dueDate->copy()->setTime(8, 0, 0)->lessThanOrEqualTo(
+                Carbon::parse($forecast->manually_adjusted_at, $tz)
+            );
+
         $rolled = false;
         $loopsAdded = 0;
         $lastReachedDueDate = null;
         $guard = 0;
-        while ($dueDate->copy()->setTime(8, 0, 0)->lessThanOrEqualTo($cutoff) && $guard < 48) {
+        while (! $preserveManualPastDate && $dueDate->copy()->setTime(8, 0, 0)->lessThanOrEqualTo($cutoff) && $guard < 48) {
             $lastReachedDueDate = $dueDate->copy();
             $lastDate = $dueDate->copy();
             $dueDate = $lastDate->copy()->addDays($cycleDays);
             $rolled = true;
             $loopsAdded++;
             $guard++;
+        }
+
+        if ($preserveManualPastDate) {
+            $daysRem = (int) $now->copy()->startOfDay()->diffInDays($dueDate->copy()->startOfDay(), false);
+            $manualUrgency = $daysRem < 0 ? 'Overdue' : $this->computeUrgencyLevel($dueDate, false);
+            if ($forecast->urgency_level !== $manualUrgency) {
+                $forecast->update(['urgency_level' => $manualUrgency]);
+            }
+            return false;
         }
 
         if ($rolled && $lastReachedDueDate) {
@@ -685,6 +701,77 @@ class ForecastingService
         }
 
         return false;
+    }
+
+    /**
+     * Manually update a customer's forecasted next PMS service date from Calendar Summary.
+     * Persists audit metadata, recalculates urgency, and resets reminder flags so
+     * ForecastingService & EvaluateForecastsCommand stay in sync.
+     */
+    public function updateForecastDueDate(
+        ServiceForecast $forecast,
+        string $newDateStr,
+        int $editorUserId,
+        ?string $note = null
+    ): ServiceForecast {
+        $tz = config('app.timezone', 'Asia/Manila');
+        $today = Carbon::now($tz)->startOfDay();
+        $newDueDate = Carbon::parse($newDateStr, $tz)->startOfDay();
+
+        $hasActiveBooking = Booking::where('client_id', $forecast->user_id)
+            ->whereIn('service_id', [2, 3])
+            ->whereIn('booking_status', ['Pending', 'Approved', 'Dispatched', 'In-Progress'])
+            ->exists();
+
+        $daysRemaining = (int) $today->diffInDays($newDueDate, false);
+        if ($hasActiveBooking) {
+            $urgency = 'Scheduled';
+        } elseif ($daysRemaining < 0) {
+            $urgency = 'Overdue';
+        } elseif ($daysRemaining === 0) {
+            $urgency = 'Due This Week';
+        } elseif ($daysRemaining <= 7) {
+            $urgency = 'Due Soon';
+        } else {
+            $urgency = 'Upcoming';
+        }
+
+        $adjustedInterval = (int) ($forecast->adjusted_interval_days ?: 90);
+        if ($forecast->last_service_date) {
+            $lastDate = Carbon::parse($forecast->last_service_date, $tz)->startOfDay();
+            $diff = (int) $lastDate->diffInDays($newDueDate, false);
+            if ($diff >= 1) {
+                $adjustedInterval = $diff;
+            }
+        }
+
+        $cleanNote = $note !== null ? trim($note) : null;
+        if ($cleanNote === '') {
+            $cleanNote = null;
+        }
+
+        $updateData = [
+            'predicted_due_date'     => $newDueDate->toDateString(),
+            'adjusted_interval_days' => $adjustedInterval,
+            'urgency_level'          => $urgency,
+            'reminder_sent_at'       => null,
+            'last_reminded_due_date' => null,
+            'alert_acknowledged_at'  => null,
+        ];
+
+        if (Schema::hasColumn('service_forecasts', 'manually_adjusted_by')) {
+            $updateData['manually_adjusted_by'] = $editorUserId;
+        }
+        if (Schema::hasColumn('service_forecasts', 'manually_adjusted_at')) {
+            $updateData['manually_adjusted_at'] = now();
+        }
+        if (Schema::hasColumn('service_forecasts', 'adjustment_note')) {
+            $updateData['adjustment_note'] = $cleanNote;
+        }
+
+        $forecast->update($updateData);
+
+        return $forecast->fresh(['customer', 'sourceBooking', 'recommendedService', 'adjustedBy']);
     }
 
     /**
@@ -1293,9 +1380,13 @@ class ForecastingService
             return ['activated' => false, 'reserved_parts' => []];
         }
 
-        $warrantyMonths = isset($options['warranty_period'])
-            ? max(1, (int) $options['warranty_period'])
-            : max(1, (int) ($unit->warranty_period ?: 12));
+        $warrantyService = app(WarrantyTierService::class);
+        $resolvedTiers = $warrantyService->resolveStoredTiers(
+            $unit->warranty_tiers ?? null,
+            isset($options['warranty_period'])
+                ? (int) $options['warranty_period']
+                : (int) ($unit->warranty_period ?? 0)
+        );
 
         $startDateStr = $options['warranty_start_date']
             ?? $unit->warranty_start_date
@@ -1304,14 +1395,71 @@ class ForecastingService
 
         $startDate = Carbon::parse($startDateStr)->startOfDay();
 
-        $expiryDate = ! empty($options['warranty_expiry_date'])
-            ? Carbon::parse($options['warranty_expiry_date'])->startOfDay()
-            : (clone $startDate)->addMonths($warrantyMonths)->startOfDay();
+        // Explicit empty tiers (No Warranty)
+        if ($unit->warranty_tiers !== null && empty($resolvedTiers) && empty($options['warranty_expiry_date'])) {
+            $noWarrantyUpdate = [
+                'warranty_period'      => 0,
+                'warranty_start_date'  => $startDate->toDateString(),
+                'warranty_expiry_date' => null,
+                'warranty_status'      => 'None',
+                'updated_at'           => now(),
+            ];
+            if (! empty($options['customer_name'])) {
+                $noWarrantyUpdate['customer_name'] = $options['customer_name'];
+            }
+            if (! empty($options['customer_contact'])) {
+                $noWarrantyUpdate['customer_contact'] = $options['customer_contact'];
+            }
+            if (empty($unit->sold_at)) {
+                $noWarrantyUpdate['sold_at'] = now();
+            }
+            DB::table('ac_units_inventory')->where('ac_unit_id', $acUnitId)->update($noWarrantyUpdate);
+
+            if (Schema::hasTable('inventory_sales')) {
+                DB::table('inventory_sales')
+                    ->where('sale_type', 'ac_unit')
+                    ->where('ac_unit_id', $acUnitId)
+                    ->update([
+                        'warranty_period'      => 0,
+                        'warranty_start_date'  => $startDate->toDateString(),
+                        'warranty_expiry_date' => null,
+                        'warranty_status'      => 'None',
+                        'updated_at'           => now(),
+                    ]);
+            }
+
+            return [
+                'activated'            => false,
+                'warranty_status'      => 'None',
+                'warranty_start_date'  => $startDate->toDateString(),
+                'warranty_expiry_date' => null,
+                'days_left'            => null,
+                'reserved_parts'       => [],
+            ];
+        }
+
+        $evaluatedTiers = ! empty($resolvedTiers)
+            ? $warrantyService->evaluateTiers($resolvedTiers, $startDate->toDateString())
+            : null;
+
+        $warrantyMonths = ! empty($resolvedTiers)
+            ? max(1, $warrantyService->computeMaxDurationMonths($resolvedTiers))
+            : (isset($options['warranty_period'])
+                ? max(1, (int) $options['warranty_period'])
+                : max(1, (int) ($unit->warranty_period ?: 12)));
+
+        if (! empty($options['warranty_expiry_date'])) {
+            $expiryDate = Carbon::parse($options['warranty_expiry_date'])->startOfDay();
+        } elseif ($evaluatedTiers && ! empty($evaluatedTiers['overall_expiry_date'])) {
+            $expiryDate = Carbon::parse($evaluatedTiers['overall_expiry_date'])->startOfDay();
+        } else {
+            $expiryDate = (clone $startDate)->addMonths($warrantyMonths)->startOfDay();
+        }
 
         $daysLeft = (int) now()->startOfDay()->diffInDays($expiryDate, false);
-        $warrantyStatus = $daysLeft < 0
-            ? 'Expired'
-            : ($daysLeft <= 30 ? 'Expiring Soon' : 'Active');
+        $warrantyStatus = $evaluatedTiers && $evaluatedTiers['has_warranty'] && empty($options['warranty_expiry_date'])
+            ? $evaluatedTiers['overall_status']
+            : ($daysLeft < 0 ? 'Expired' : ($daysLeft <= 30 ? 'Expiring Soon' : 'Active'));
 
         $updatePayload = [
             'warranty_period'      => $warrantyMonths,
@@ -2029,9 +2177,17 @@ class ForecastingService
             ? $receiptService->getFormattedReceiptsBySource(\App\Models\Receipt::SOURCE_BOOKING, $bookingIdsForReceipts, 'customer')
             : [];
 
+        $installBookingIds = $ordersByUnitId->pluck('installation_booking_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $installBookingsById = ! empty($installBookingIds)
+            ? Booking::whereIn('booking_id', $installBookingIds)->get()->keyBy('booking_id')
+            : collect();
+
+        $warrantyService = app(WarrantyTierService::class);
+
         return $unitRows->map(function ($u) use (
             $salesByUnitId,
             $ordersByUnitId,
+            $installBookingsById,
             $allReservedParts,
             $latestMaintenanceBooking,
             $hasActiveMaintenanceBooking,
@@ -2039,14 +2195,26 @@ class ForecastingService
             $user,
             $today,
             $acOrderReceiptsMap,
-            $bookingReceiptsMap
+            $bookingReceiptsMap,
+            $warrantyService
         ) {
             $uid = (int) $u->ac_unit_id;
             $sale = $salesByUnitId->get($uid);
             $order = $ordersByUnitId->get($uid);
+            $installBooking = ($order && ! empty($order->installation_booking_id))
+                ? $installBookingsById->get((int) $order->installation_booking_id)
+                : null;
+
+            $installAnchorDate = null;
+            if ($installBooking && $installBooking->booking_status === 'Completed') {
+                $installAnchorDate = $installBooking->updated_at
+                    ? Carbon::parse($installBooking->updated_at)->toDateString()
+                    : ($installBooking->scheduled_date ? Carbon::parse($installBooking->scheduled_date)->toDateString() : null);
+            }
 
             $purchaseDateStr = $u->warranty_start_date
                 ?: ($sale?->warranty_start_date ?? null)
+                ?: $installAnchorDate
                 ?: ($sale?->sold_at ? Carbon::parse($sale->sold_at)->toDateString() : null)
                 ?: ($order?->confirmed_at ? Carbon::parse($order->confirmed_at)->toDateString() : null)
                 ?: ($order?->created_at ? Carbon::parse($order->created_at)->toDateString() : null)
@@ -2054,29 +2222,45 @@ class ForecastingService
                 ?: ($u->purchase_date ?: now()->toDateString());
 
             $startDate = Carbon::parse($purchaseDateStr)->startOfDay();
-            $rawWarrantyPeriod = max(1, (int) ($u->warranty_period ?: ($sale?->warranty_period ?? 12)));
 
-            $expiryDate = $u->warranty_expiry_date
-                ? Carbon::parse($u->warranty_expiry_date)->startOfDay()
-                : ($sale?->warranty_expiry_date
-                    ? Carbon::parse($sale->warranty_expiry_date)->startOfDay()
-                    : (clone $startDate)->addMonths($rawWarrantyPeriod)->startOfDay());
-
-            if ($expiryDate->lessThanOrEqualTo($startDate)) {
-                $expiryDate = (clone $startDate)->addMonths($rawWarrantyPeriod)->startOfDay();
+            // Resolve warranty tiers with snapshot priority so later inventory edits never overwrite customer records
+            $snapshotRaw = null;
+            if ($sale && property_exists($sale, 'warranty_tiers_snapshot') && $sale->warranty_tiers_snapshot !== null) {
+                $snapshotRaw = $sale->warranty_tiers_snapshot;
+            } elseif ($order && property_exists($order, 'warranty_tiers_snapshot') && $order->warranty_tiers_snapshot !== null) {
+                $snapshotRaw = $order->warranty_tiers_snapshot;
+            } elseif (property_exists($u, 'warranty_tiers') && $u->warranty_tiers !== null) {
+                $snapshotRaw = $u->warranty_tiers;
             }
 
-            $warrantyMonthsSpan = max(1, (int) round($startDate->diffInDays($expiryDate) / 30));
-            $daysLeft = (int) $today->diffInDays($expiryDate, false);
-            $totalDays = max(1, (int) $startDate->diffInDays($expiryDate));
-            $progressPercent = $daysLeft < 0
-                ? 0
-                : max(0, min(100, (int) round(($daysLeft / $totalDays) * 100)));
+            $legacyMonths = $snapshotRaw === null
+                ? (int) ($sale?->warranty_period ?? $u->warranty_period ?? 0)
+                : null;
+            $resolvedTiers = $warrantyService->resolveStoredTiers($snapshotRaw, $legacyMonths);
+            $evaluatedTiers = $warrantyService->evaluateTiers($resolvedTiers, $startDate->toDateString(), $today);
+            $hasWarranty = $evaluatedTiers['has_warranty'];
 
-            $isExpired = $daysLeft < 0;
-            $warrantyStatus = $isExpired
-                ? 'Expired'
-                : ($daysLeft <= 30 ? 'Expiring Soon' : 'Active');
+            if ($hasWarranty && ! empty($evaluatedTiers['overall_expiry_date'])) {
+                $expiryDate = Carbon::parse($evaluatedTiers['overall_expiry_date'])->startOfDay();
+                $warrantyMonthsSpan = max(1, $warrantyService->computeMaxDurationMonths($resolvedTiers));
+                $daysLeft = (int) $today->diffInDays($expiryDate, false);
+                $totalDays = max(1, (int) $startDate->diffInDays($expiryDate));
+                $progressPercent = $daysLeft < 0
+                    ? 0
+                    : max(0, min(100, (int) round(($daysLeft / $totalDays) * 100)));
+                $isExpired = $evaluatedTiers['overall_status'] === 'Expired';
+                $warrantyStatus = $evaluatedTiers['overall_status'];
+                $warrantyExpiryTimestamp = (clone $expiryDate)->endOfDay();
+            } else {
+                $expiryDate = null;
+                $warrantyMonthsSpan = 0;
+                $daysLeft = null;
+                $totalDays = 0;
+                $progressPercent = 0;
+                $isExpired = false;
+                $warrantyStatus = 'None';
+                $warrantyExpiryTimestamp = null;
+            }
 
             // 3-Month (90-Day) Preventive Maintenance & Check-up Reminder Calculation
             $baseMaintenanceDate = (clone $startDate);
@@ -2119,8 +2303,6 @@ class ForecastingService
                 $reminderTimestamp = (clone $reminderDate)->endOfDay();
             }
 
-            $warrantyExpiryTimestamp = (clone $expiryDate)->endOfDay();
-
             $unitPrice = (float) ($sale?->unit_price
                 ?? $order?->unit_price
                 ?? $u->selling_price
@@ -2134,6 +2316,10 @@ class ForecastingService
             $purchaseStatus = $sale
                 ? 'Purchased'
                 : ($order?->order_status ?? ($u->status === 'Sold' ? 'Purchased' : $u->status));
+
+            $unitSource = ($u->status === 'Order Base' || ($order && str_contains((string) ($order->notes ?? ''), 'Order-Base')))
+                ? 'Order-Based'
+                : 'On-Hand';
 
             $unitParts = collect($allReservedParts->get($uid, []))->map(fn ($p) => [
                 'item_id'            => (int) $p->item_id,
@@ -2161,6 +2347,7 @@ class ForecastingService
                 'ac_unit_id'                            => $uid,
                 'sale_id'                               => $sale ? (int) $sale->sale_id : null,
                 'order_id'                              => $order ? (int) $order->order_id : null,
+                'unit_source'                           => $unitSource,
                 'receipts'                              => $dedupedUnitReceipts,
                 'brand'                                 => $u->brand,
                 'model'                                 => $u->model,
@@ -2175,16 +2362,24 @@ class ForecastingService
                 'customer_name'                         => $u->customer_name ?: ($sale?->customer_name ?? $user->name),
                 'purchase_date'                         => $startDate->toDateString(),
                 'purchase_date_formatted'               => $startDate->format('M d, Y'),
-                // Warranty Span
+                // Multi-Tier Warranty Breakdown (Applicable Tiers Only)
+                'has_warranty'                          => $hasWarranty,
+                'warranty_tiers'                        => $evaluatedTiers['tiers'],
+                'warranty_overall_status'               => $evaluatedTiers['overall_status'],
+                // Legacy Warranty Span fields (kept synced for backward compatibility)
                 'warranty_period'                       => $warrantyMonthsSpan,
                 'warranty_period_months'                => $warrantyMonthsSpan,
-                'warranty_duration_label'               => $warrantyMonthsSpan . ' ' . ($warrantyMonthsSpan === 1 ? 'Month' : 'Months'),
-                'warranty_span_label'                   => $startDate->format('M d, Y') . ' – ' . $expiryDate->format('M d, Y'),
+                'warranty_duration_label'               => $hasWarranty
+                    ? ($warrantyMonthsSpan . ' ' . ($warrantyMonthsSpan === 1 ? 'Month' : 'Months'))
+                    : 'No Warranty',
+                'warranty_span_label'                   => ($hasWarranty && $expiryDate)
+                    ? ($startDate->format('M d, Y') . ' – ' . $expiryDate->format('M d, Y'))
+                    : 'No Warranty',
                 'warranty_start_date'                   => $startDate->toDateString(),
                 'warranty_start_formatted'              => $startDate->format('M d, Y'),
-                'warranty_expiry_date'                  => $expiryDate->toDateString(),
-                'warranty_expiry_formatted'             => $expiryDate->format('M d, Y'),
-                'warranty_expiry_iso'                   => $warrantyExpiryTimestamp->toIso8601String(),
+                'warranty_expiry_date'                  => $expiryDate?->toDateString(),
+                'warranty_expiry_formatted'             => $expiryDate?->format('M d, Y'),
+                'warranty_expiry_iso'                   => $warrantyExpiryTimestamp?->toIso8601String(),
                 'days_left'                             => $daysLeft,
                 'total_days'                            => $totalDays,
                 'progress_percent'                      => $progressPercent,

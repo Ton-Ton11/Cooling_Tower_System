@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CUSTOMER_ENDPOINTS, extractErrorMessage, formatCurrency } from "../../utils/superAdmin";
 import ReceiptActionButton from "../../Components/ReceiptActionButton";
+import WarrantyTiersDisplay, { WarrantyStatusPill } from "../../Components/WarrantyTiersDisplay";
 
 const DEFAULT_CONTACT_INFO = {
     company_name: "Cooling Tower Airconditioning Service Company",
@@ -280,7 +281,7 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
     };
 
     const activeWarrantyCount = useMemo(
-        () => units.filter((u) => !u.is_expired).length,
+        () => units.filter((u) => u.has_warranty !== false && !u.is_expired && u.warranty_overall_status !== "None").length,
         [units]
     );
 
@@ -296,8 +297,9 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
     const filteredUnits = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
         return units.filter((u) => {
-            if (statusFilter === "active" && u.is_expired) return false;
-            if (statusFilter === "expired" && !u.is_expired) return false;
+            const hasWarranty = u.has_warranty !== false && u.warranty_overall_status !== "None";
+            if (statusFilter === "active" && (!hasWarranty || u.is_expired)) return false;
+            if (statusFilter === "expired" && (!hasWarranty || !u.is_expired)) return false;
             if (!q) return true;
             return (
                 (u.brand || "").toLowerCase().includes(q) ||
@@ -485,8 +487,21 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                             nowMs
                         );
 
-                        const isWarrantyExpired = Boolean(unit.is_expired || warrantyCountdown.isPast);
-                        const isWarrantySoon = !isWarrantyExpired && unit.days_left <= 30;
+                        const hasWarranty =
+                            unit.has_warranty !== false &&
+                            Array.isArray(unit.warranty_tiers) &&
+                            unit.warranty_tiers.length > 0;
+                        const overallStatus =
+                            unit.warranty_overall_status ||
+                            (hasWarranty
+                                ? unit.is_expired
+                                    ? "Expired"
+                                    : unit.days_left <= 30
+                                    ? "Expiring Soon"
+                                    : "Active"
+                                : "None");
+                        const isWarrantyExpired = hasWarranty && overallStatus === "Expired";
+                        const isWarrantySoon = hasWarranty && overallStatus === "Expiring Soon";
 
                         const isReminderActive =
                             unit.maintenance_status === "Reminder Active" ||
@@ -513,21 +528,7 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                     <h2 className="text-base font-extrabold text-slate-900 truncate">
                                                         {unit.brand} — {unit.model}
                                                     </h2>
-                                                    <span
-                                                        className={`text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
-                                                            isWarrantyExpired
-                                                                ? "bg-rose-100 text-rose-700 border border-rose-200"
-                                                                : isWarrantySoon
-                                                                ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                                                : "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                                        }`}
-                                                    >
-                                                        {isWarrantyExpired
-                                                            ? "Warranty Ended"
-                                                            : isWarrantySoon
-                                                            ? "Expiring Soon"
-                                                            : "Active Warranty"}
-                                                    </span>
+                                                    <WarrantyStatusPill status={overallStatus} size="xs" />
                                                 </div>
                                                 <p className="text-xs text-slate-500 mt-0.5">
                                                     Purchased on <strong>{unit.purchase_date_formatted}</strong> •{" "}
@@ -607,10 +608,12 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
 
                                 {/* 2. WARRANTY SPAN & PREVENTIVE MAINTENANCE REMINDER (SIDE-BY-SIDE) */}
                                 <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                    {/* LEFT PANEL: WARRANTY SPAN */}
+                                    {/* LEFT PANEL: DYNAMIC MULTI-TIER WARRANTY COVERAGE */}
                                     <div
                                         className={`p-4 rounded-2xl border flex flex-col justify-between gap-3.5 ${
-                                            isWarrantyExpired
+                                            !hasWarranty
+                                                ? "bg-slate-50/70 border-slate-200"
+                                                : isWarrantyExpired
                                                 ? "bg-rose-50/40 border-rose-200"
                                                 : isWarrantySoon
                                                 ? "bg-amber-50/40 border-amber-200"
@@ -623,7 +626,9 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                     <ShieldCheck
                                                         size={16}
                                                         className={
-                                                            isWarrantyExpired
+                                                            !hasWarranty
+                                                                ? "text-slate-400"
+                                                                : isWarrantyExpired
                                                                 ? "text-rose-600"
                                                                 : isWarrantySoon
                                                                 ? "text-amber-600"
@@ -631,103 +636,40 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                         }
                                                     />
                                                     <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                                                        Warranty Span
+                                                        Warranty
                                                     </h3>
                                                 </div>
-                                                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">
-                                                    {unit.warranty_duration_label || `${unit.warranty_period_months} Months`}
-                                                </span>
+                                                {hasWarranty && unit.warranty_start_formatted && (
+                                                    <span className="text-[11px] font-semibold text-slate-500">
+                                                        Since {unit.warranty_start_formatted}
+                                                    </span>
+                                                )}
                                             </div>
 
-                                            {/* Start & End Dates */}
-                                            <div className="grid grid-cols-2 gap-2.5">
-                                                <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                        Start Date
-                                                    </span>
-                                                    <span className="block text-xs font-extrabold text-slate-900 mt-0.5">
-                                                        {unit.warranty_start_formatted}
-                                                    </span>
-                                                </div>
-                                                <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                        Expiration Date
-                                                    </span>
-                                                    <span
-                                                        className={`block text-xs font-extrabold mt-0.5 ${
-                                                            isWarrantyExpired ? "text-rose-600" : "text-slate-900"
-                                                        }`}
-                                                    >
-                                                        {unit.warranty_expiry_formatted}
-                                                    </span>
-                                                </div>
-                                            </div>
+                                            <WarrantyTiersDisplay
+                                                tiers={hasWarranty ? unit.warranty_tiers : []}
+                                            />
+                                        </div>
 
-                                            {/* Live Real-Time Warranty Countdown & Progress */}
-                                            <div className="space-y-1.5">
-                                                <div className="flex items-center justify-between text-xs">
-                                                    <span className="font-semibold text-slate-600">
-                                                        Remaining Coverage
-                                                    </span>
-                                                    <span
-                                                        className={`font-mono font-extrabold ${
-                                                            isWarrantyExpired
-                                                                ? "text-rose-600"
-                                                                : isWarrantySoon
-                                                                ? "text-amber-700"
-                                                                : "text-emerald-700"
-                                                        }`}
-                                                    >
+                                        {hasWarranty && (
+                                            <div className="pt-2.5 border-t border-slate-200/60 flex items-center justify-between gap-2 text-[11px]">
+                                                <span className="text-slate-600 font-medium flex items-center gap-1.5 truncate">
+                                                    <Wrench size={13} className="text-blue-600 shrink-0" />
+                                                    <span className="truncate">
                                                         {isWarrantyExpired
-                                                            ? "Ended (0d left)"
-                                                            : `${warrantyCountdown.days}d ${pad2(
-                                                                  warrantyCountdown.hours
-                                                              )}h ${pad2(
-                                                                  warrantyCountdown.minutes
-                                                              )}m ${pad2(
-                                                                  warrantyCountdown.seconds
-                                                              )}s`}
+                                                            ? "Warranty reserves released"
+                                                            : (unit.reserved_parts || []).length > 0
+                                                            ? `${unit.reserved_parts.length} Spare Part(s) Reserved`
+                                                            : "Warranty coverage active"}
                                                     </span>
-                                                </div>
-                                                <div className="w-full h-2.5 bg-white rounded-full overflow-hidden border border-slate-200/80 p-0.5">
-                                                    <div
-                                                        className={`h-full rounded-full transition-all ${
-                                                            isWarrantyExpired
-                                                                ? "bg-rose-500"
-                                                                : isWarrantySoon
-                                                                ? "bg-amber-500"
-                                                                : "bg-emerald-500"
-                                                        }`}
-                                                        style={{
-                                                            width: `${
-                                                                isWarrantyExpired
-                                                                    ? 100
-                                                                    : Math.max(5, unit.progress_percent || 0)
-                                                            }%`,
-                                                        }}
-                                                    />
-                                                </div>
+                                                </span>
+                                                {!isWarrantyExpired && (unit.reserved_parts || []).length > 0 && (
+                                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
+                                                        Reserved
+                                                    </span>
+                                                )}
                                             </div>
-                                        </div>
-
-                                        {/* Reserved Warranty Spare Parts Summary */}
-                                        <div className="pt-2.5 border-t border-slate-200/60 flex items-center justify-between gap-2 text-[11px]">
-                                            <span className="text-slate-600 font-medium flex items-center gap-1.5 truncate">
-                                                <Wrench size={13} className="text-blue-600 shrink-0" />
-                                                <span className="truncate">
-                                                    {isWarrantyExpired
-                                                        ? "Warranty spare part reserves released"
-                                                        : (unit.reserved_parts || []).length > 0
-                                                        ? `${unit.reserved_parts.length} Warranty Spare Part(s) Reserved`
-                                                        : "Standard warranty parts coverage active"}
-                                                </span>
-                                            </span>
-                                            {!isWarrantyExpired && (unit.reserved_parts || []).length > 0 && (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
-                                                    Reserved
-                                                </span>
-                                            )}
-                                        </div>
+                                        )}
                                     </div>
 
                                     {/* RIGHT PANEL: PREVENTIVE MAINTENANCE & CHECK-UP REMINDER COUNTDOWN (REAL-TIME) */}
