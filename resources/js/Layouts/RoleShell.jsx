@@ -332,6 +332,7 @@ function RoleShell({ navItems, buildPageComponents, dashboardEndpoint, defaultPa
 
     const sidebarBadges = useMemo(() => ({
         bookings:          dashboardData?.stats?.pending_bookings ?? 0,
+        checklists:        dashboardData?.stats?.pending_checklists ?? 0,
         business_customer: dashboardData?.stats?.pending_business_verifications ?? 0,
         announcements:     dashboardData?.stats?.announcements ?? 0,
         reports:           (dashboardData?.stats?.pending_reports ?? 0) + (dashboardData?.stats?.unread_customer_chat ?? 0),

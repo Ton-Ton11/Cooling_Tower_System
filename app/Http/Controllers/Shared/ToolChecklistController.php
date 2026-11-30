@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Shared;
 
 use App\Http\Controllers\Controller;
 use App\Models\Booking;
+use App\Models\ChecklistTemplate;
+use App\Models\Document;
 use App\Models\InventoryItem;
 use App\Models\TechnicianTeam;
 use App\Models\ToolChecklist;
@@ -140,6 +142,22 @@ class ToolChecklistController extends Controller
         return false;
     }
 
+    protected function isUserAssignedAdditionalTech(?Booking $booking, int $userId): bool
+    {
+        if (! $booking) {
+            return false;
+        }
+        $details = is_array($booking->service_details) ? $booking->service_details : [];
+        $additional = is_array($details['additional_technicians'] ?? null) ? $details['additional_technicians'] : [];
+        foreach ($additional as $tech) {
+            if ((int) ($tech['user_id'] ?? 0) === $userId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Technician / Admin Assistant checklists index (checklists for bookings assigned to technician, team, or ocular personnel).
      */
@@ -160,16 +178,18 @@ class ToolChecklistController extends Controller
             ->all();
 
         $query = ToolChecklist::with([
-            'booking:booking_id,client_id,service_id,booking_status,scheduled_date,lead_technician_id,assistant_technician_id,assigned_tech_id,assigned_team_id,service_details',
+            'booking:booking_id,client_id,service_id,booking_status,scheduled_date,lead_technician_id,assistant_technician_id,assigned_tech_id,assigned_team_id,service_details,units_data',
             'booking.client:user_id,given_name,middle_name,last_name,contact_number,address',
-            'booking.service:service_id,service_name',
+            'booking.service:service_id,service_name,base_price',
             'booking.leadTechnician:user_id,given_name,middle_name,last_name',
             'booking.assistantTechnician:user_id,given_name,middle_name,last_name',
             'technician:user_id,given_name,last_name',
             'team:team_id,team_name',
+            'template:id,name',
+            'partiallyApprovedBy:user_id,given_name,last_name',
             'approvedBy:user_id,given_name,last_name',
             'items',
-            'items.inventoryItem:item_id,item_name,item_type,tool_subtype,serial_number,unit',
+            'items.inventoryItem:item_id,item_name,item_type,tool_subtype,serial_number,unit,capital,selling_price',
         ])
             ->where(function ($q) use ($userId, $myTeamIds, $isAdminAssistant) {
                 $q->where('technician_id', $userId)
@@ -177,6 +197,8 @@ class ToolChecklistController extends Controller
                         $bq->where('assigned_tech_id', $userId)
                             ->orWhere('lead_technician_id', $userId)
                             ->orWhere('assistant_technician_id', $userId)
+                            ->orWhere('service_details', 'like', '%"user_id":' . $userId . '%')
+                            ->orWhere('service_details', 'like', '%"user_id": ' . $userId . '%')
                             ->orWhere('service_id', 4);
                         if ($isAdminAssistant) {
                             $bq->orWhereNotNull('service_details');
@@ -205,6 +227,7 @@ class ToolChecklistController extends Controller
                 || (int) $b->lead_technician_id === $userId
                 || (int) $b->assistant_technician_id === $userId
                 || ($b->assigned_team_id && in_array((int) $b->assigned_team_id, $myTeamIds, true))
+                || $this->isUserAssignedAdditionalTech($b, $userId)
             ) {
                 return true;
             }
@@ -218,7 +241,8 @@ class ToolChecklistController extends Controller
             return false;
         });
 
-        $checklists = $rows->values()->map(fn ($c) => $this->formatChecklist($c));
+        $quotationsByBooking = $this->loadQuotationsByBooking($rows->pluck('booking_id')->filter()->unique()->all());
+        $checklists = $rows->values()->map(fn ($c) => $this->formatChecklist($c, $quotationsByBooking));
 
         return response()->json([
             'data' => $checklists,
@@ -239,12 +263,25 @@ class ToolChecklistController extends Controller
 
         $validated = $request->validate([
             'booking_id' => ['required', 'integer', 'exists:bookings,booking_id'],
+            'checklist_template_id' => ['nullable', 'integer', 'exists:checklist_templates,id'],
             'notes' => ['nullable', 'string', 'max:500'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.item_id' => ['required', 'integer', 'exists:inventory_items,item_id'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.notes' => ['nullable', 'string', 'max:255'],
         ]);
+
+        if (! empty($validated['checklist_template_id'])) {
+            $tpl = ChecklistTemplate::where('id', (int) $validated['checklist_template_id'])
+                ->where('is_active', true)
+                ->whereNull('archived_at')
+                ->first();
+            if (! $tpl) {
+                throw ValidationException::withMessages([
+                    'checklist_template_id' => ['The selected checklist template is no longer active.'],
+                ]);
+            }
+        }
 
         // Verify booking assignment
         $booking = Booking::with('service')->findOrFail($validated['booking_id']);
@@ -302,6 +339,7 @@ class ToolChecklistController extends Controller
             || (int) $booking->assigned_tech_id === $userId
             || in_array((int) $booking->assigned_team_id, $myTeamIds, true)
             || $isLeader
+            || $this->isUserAssignedAdditionalTech($booking, $userId)
             || $this->isUserAssignedToOcular($booking, $userId)
             || (int) $user->role_id === 1;
 
@@ -396,7 +434,8 @@ class ToolChecklistController extends Controller
                 'booking_id' => $booking->booking_id,
                 'technician_id' => $userId,
                 'team_id' => $booking->assigned_team_id,
-                'status' => 'Pending',
+                'checklist_template_id' => ! empty($validated['checklist_template_id']) ? (int) $validated['checklist_template_id'] : null,
+                'status' => ToolChecklist::STATUS_PENDING,
                 'notes' => $validated['notes'] ?? null,
             ]);
 
@@ -435,8 +474,18 @@ class ToolChecklistController extends Controller
         ]);
 
         return response()->json([
-            'message' => 'Checklist submitted to Tools Man for approval.',
-            'data' => $this->formatChecklist($checklist->fresh(['booking.client', 'booking.service', 'booking.leadTechnician', 'booking.assistantTechnician', 'team', 'technician', 'items.inventoryItem'])),
+            'message' => 'Checklist submitted to Tools Man for review.',
+            'data' => $this->formatChecklist($checklist->fresh([
+                'booking.client',
+                'booking.service',
+                'booking.leadTechnician',
+                'booking.assistantTechnician',
+                'team',
+                'technician',
+                'template',
+                'partiallyApprovedBy',
+                'items.inventoryItem',
+            ])),
         ], 201);
     }
 
@@ -600,17 +649,17 @@ class ToolChecklistController extends Controller
     }
 
     /**
-     * Tools Man lists all checklists.
+     * Tools Man, Manager, Admin Assistant, and Super Admin list all checklists.
      */
     public function toolsManIndex(Request $request): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3, 4], true)) {
             abort(403, 'Unauthorized access to checklist management.');
         }
 
         $query = ToolChecklist::with([
-            'booking:booking_id,client_id,service_id,booking_status,scheduled_date,lead_technician_id,assistant_technician_id,assigned_tech_id,assigned_team_id,service_details,notes',
+            'booking:booking_id,client_id,service_id,booking_status,quotation_status,scheduled_date,lead_technician_id,assistant_technician_id,assigned_tech_id,assigned_team_id,service_details,units_data,notes,created_at',
             'booking.client:user_id,given_name,middle_name,last_name,contact_number,email,address',
             'booking.service:service_id,service_name,base_price',
             'booking.leadTechnician:user_id,given_name,middle_name,last_name',
@@ -618,19 +667,31 @@ class ToolChecklistController extends Controller
             'technician:user_id,given_name,middle_name,last_name,contact_number',
             'team:team_id,team_name,leader_id',
             'team.leader:user_id,given_name,last_name',
+            'template:id,name',
+            'partiallyApprovedBy:user_id,given_name,last_name',
             'approvedBy:user_id,given_name,last_name',
+            'partiallyCompletedBy:user_id,given_name,last_name',
             'completedBy:user_id,given_name,last_name',
             'items',
-            'items.inventoryItem:item_id,item_name,item_type,tool_subtype,sub_category,serial_number,unit,quantity_on_hand,status',
+            'items.inventoryItem:item_id,item_name,item_type,tool_subtype,sub_category,serial_number,unit,quantity_on_hand,status,capital,selling_price',
         ])->orderByDesc('created_at');
 
         if ($status = $request->string('status')->trim()->value()) {
             if ($status !== 'All') {
-                $query->where('status', $status);
+                $normalizedStatus = strtolower(str_replace(['_', ' '], '', $status));
+                if ($normalizedStatus === 'partiallyapproved') {
+                    $query->whereIn('status', [ToolChecklist::STATUS_PARTIALLY_APPROVED, 'partially_approved']);
+                } elseif ($normalizedStatus === 'partiallycompleted') {
+                    $query->whereIn('status', [ToolChecklist::STATUS_PARTIALLY_COMPLETED, 'partially_completed']);
+                } else {
+                    $query->where('status', $status);
+                }
             }
         }
 
-        $checklists = $query->get()->map(fn ($c) => $this->formatChecklist($c));
+        $rows = $query->get();
+        $quotationsByBooking = $this->loadQuotationsByBooking($rows->pluck('booking_id')->filter()->unique()->all());
+        $checklists = $rows->map(fn ($c) => $this->formatChecklist($c, $quotationsByBooking));
 
         return response()->json([
             'data' => $checklists,
@@ -638,26 +699,198 @@ class ToolChecklistController extends Controller
     }
 
     /**
-     * Tools Man approves checklist and marks tools as assigned, which dispatches the booking.
+     * Stage 1: Tools Man reviews and partially approves a pending checklist.
+     * Does NOT deduct stock or transition the booking to In-Progress.
      */
-    public function approve(Request $request, int $checklistId): JsonResponse
+    public function partialApprove(Request $request, int $checklistId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
-            abort(403, 'Only Tools Man or Admin can approve checklists.');
+        if (! $user || ! in_array((int) $user->role_id, [1, 4], true)) {
+            abort(403, 'Only Tools Man or Super Admin can partially approve checklists.');
         }
 
         $userId = (int) $user->user_id;
 
         $checklist = DB::transaction(function () use ($checklistId, $userId) {
-            $checklist = ToolChecklist::with(['booking.client', 'booking.service', 'booking.leadTechnician', 'booking.assistantTechnician', 'team', 'technician', 'items.inventoryItem'])
+            $checklist = ToolChecklist::with([
+                'booking.client',
+                'booking.service',
+                'booking.leadTechnician',
+                'booking.assistantTechnician',
+                'team',
+                'technician',
+                'template',
+                'items.inventoryItem',
+            ])
                 ->lockForUpdate()
                 ->findOrFail($checklistId);
 
-            if ($checklist->status !== 'Pending') {
+            if ($checklist->status !== ToolChecklist::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'checklist' => ["Checklist #{$checklist->checklist_id} is already {$checklist->status}."],
+                ]);
+            }
+
+            if ($checklist->items->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'checklist' => ['Cannot partially approve an empty checklist.'],
+                ]);
+            }
+
+            // Pre-validate worker inventory availability without deducting stock yet
+            foreach ($checklist->items as $item) {
+                $qty = (int) ($item->quantity_approved ?: $item->quantity_requested ?: 1);
+                $inv = DB::table('inventory_items')->where('item_id', $item->item_id)->lockForUpdate()->first();
+                if (! $inv) {
+                    throw ValidationException::withMessages([
+                        'checklist' => ["Item '{$item->inventoryItem?->item_name}' was not found in worker inventory."],
+                    ]);
+                }
+
+                if ((bool) ($inv->is_archived ?? false) || strtolower((string) ($inv->inventory_mode ?? 'worker')) === 'sale') {
+                    throw ValidationException::withMessages([
+                        'checklist' => ["Item '{$inv->item_name}' is not available in worker inventory."],
+                    ]);
+                }
+
+                $isTool = strtolower((string) ($inv->item_type ?? $item->item_type ?? '')) === 'tool';
+                $statusLower = strtolower((string) ($inv->status ?? 'available'));
+                $isPowerTool = $this->isPowerToolItem($inv);
+
+                if ($isTool && in_array($statusLower, ['lost/damaged', 'damaged', 'lost', 'broken'], true)) {
+                    throw ValidationException::withMessages([
+                        'checklist' => ["Tool '{$inv->item_name}' is marked as damaged/lost and cannot be approved."],
+                    ]);
+                }
+
+                if ($isPowerTool && $statusLower === 'borrowed') {
+                    throw ValidationException::withMessages([
+                        'checklist' => ["Power tool '{$inv->item_name}' is currently checked out."],
+                    ]);
+                }
+
+                if ((int) $inv->quantity_on_hand < $qty) {
+                    throw ValidationException::withMessages([
+                        'checklist' => [
+                            sprintf(
+                                "Insufficient stock for '%s' (Requested: %d, Available: %d %s).",
+                                $inv->item_name,
+                                $qty,
+                                (int) $inv->quantity_on_hand,
+                                $inv->unit ?: 'pcs'
+                            ),
+                        ],
+                    ]);
+                }
+
+                if (empty($item->quantity_approved) || (int) $item->quantity_approved <= 0) {
+                    $item->update(['quantity_approved' => $qty]);
+                }
+            }
+
+            $checklist->update([
+                'status' => ToolChecklist::STATUS_PARTIALLY_APPROVED,
+                'partially_approved_by' => $userId,
+                'partially_approved_at' => now(),
+            ]);
+
+            return $checklist;
+        });
+
+        DB::table('activity_logs')->insert([
+            'user_id' => $userId,
+            'action_type' => 'APPROVE',
+            'description' => sprintf(
+                'Partially approved Checklist #%d for Booking #%d (forwarded to Manager / Admin Assistant for quotation & final approval).',
+                $checklist->checklist_id,
+                $checklist->booking_id
+            ),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $fresh = $checklist->fresh([
+            'booking.client',
+            'booking.service',
+            'booking.leadTechnician',
+            'booking.assistantTechnician',
+            'team',
+            'technician',
+            'template',
+            'partiallyApprovedBy',
+            'approvedBy',
+            'completedBy',
+            'items.inventoryItem',
+        ]);
+        $quotations = $this->loadQuotationsByBooking($fresh->booking_id ? [(int) $fresh->booking_id] : []);
+
+        return response()->json([
+            'message' => 'Checklist partially approved and forwarded to Manager / Admin Assistant for quotation and final approval.',
+            'data' => $this->formatChecklist($fresh, $quotations),
+        ]);
+    }
+
+    /**
+     * Stage 2: Manager / Admin Assistant / Super Admin performs final approval after Quotation exists.
+     * Issues inventory and transitions booking to In-Progress.
+     */
+    public function approve(Request $request, int $checklistId): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3], true)) {
+            abort(403, 'Only Manager, Admin Assistant, or Super Admin can give final approval for checklists.');
+        }
+
+        $userId = (int) $user->user_id;
+
+        $checklist = DB::transaction(function () use ($checklistId, $userId) {
+            $checklist = ToolChecklist::with([
+                'booking.client',
+                'booking.service',
+                'booking.leadTechnician',
+                'booking.assistantTechnician',
+                'team',
+                'technician',
+                'template',
+                'partiallyApprovedBy',
+                'items.inventoryItem',
+            ])
+                ->lockForUpdate()
+                ->findOrFail($checklistId);
+
+            if ($checklist->status === ToolChecklist::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'checklist' => ["Checklist #{$checklist->checklist_id} must be partially approved by Tools Man before final approval."],
+                ]);
+            }
+
+            if (! in_array($checklist->status, [ToolChecklist::STATUS_PARTIALLY_APPROVED, 'partially_approved'], true)) {
                 throw ValidationException::withMessages([
                     'checklist' => ["Checklist #{$checklist->checklist_id} has already been {$checklist->status}."],
                 ]);
+            }
+
+            // Non-ocular bookings strictly require a Quotation document linked to the booking before final approval
+            $isOcularBooking = $this->isOcularBooking($checklist->booking);
+            if (! $isOcularBooking && $checklist->booking_id) {
+                $matchedQuotation = $this->findQuotationForBooking($checklist->booking);
+
+                if (! $matchedQuotation) {
+                    throw ValidationException::withMessages([
+                        'quotation' => ["A quotation must be created for Booking #{$checklist->booking_id} before final approval."],
+                    ]);
+                }
+
+                // If matched via an unlinked quotation for the same client, persist booking_id link now
+                if (empty($matchedQuotation['booking_id']) && ! empty($matchedQuotation['doc_id'])) {
+                    DB::table('documents')
+                        ->where('doc_id', (int) $matchedQuotation['doc_id'])
+                        ->whereNull('booking_id')
+                        ->update([
+                            'booking_id' => (int) $checklist->booking_id,
+                            'updated_at' => now(),
+                        ]);
+                }
             }
 
             $legacyPendingCheckouts = $checklist->booking_id
@@ -875,19 +1108,34 @@ class ToolChecklistController extends Controller
             'updated_at' => now(),
         ]);
 
+        $freshApproved = $checklist->fresh([
+            'booking.client',
+            'booking.service',
+            'booking.leadTechnician',
+            'booking.assistantTechnician',
+            'team',
+            'technician',
+            'template',
+            'partiallyApprovedBy',
+            'items.inventoryItem',
+            'approvedBy',
+            'completedBy',
+        ]);
+        $quotations = $this->loadQuotationsByBooking($freshApproved->booking_id ? [(int) $freshApproved->booking_id] : []);
+
         return response()->json([
             'message' => 'Checklist approved! Booking status updated to In-Progress and Worker Inventory updated.',
-            'data' => $this->formatChecklist($checklist->fresh(['booking.client', 'booking.service', 'booking.leadTechnician', 'booking.assistantTechnician', 'team', 'technician', 'items.inventoryItem', 'approvedBy'])),
+            'data' => $this->formatChecklist($freshApproved, $quotations),
         ]);
     }
 
     /**
-     * Tools Man adds or modifies items on a checklist (even after approval).
+     * Tools Man / Manager / Admin Assistant adds or modifies items on a checklist.
      */
     public function toolsManUpdateItems(Request $request, int $checklistId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3, 4], true)) {
             abort(403, 'Unauthorized.');
         }
 
@@ -1172,7 +1420,7 @@ class ToolChecklistController extends Controller
             ->where('id', $itemId)
             ->firstOrFail();
 
-        if ($item->checklist && $item->checklist->status === 'Pending') {
+        if ($item->checklist && in_array($item->checklist->status, [ToolChecklist::STATUS_PENDING, ToolChecklist::STATUS_PARTIALLY_APPROVED, 'partially_approved'], true)) {
             throw ValidationException::withMessages([
                 'status' => ['Tool custody status can only be updated after the checklist is approved.'],
             ]);
@@ -1227,7 +1475,7 @@ class ToolChecklistController extends Controller
         $checklist = ToolChecklist::with(['booking.client', 'booking.service', 'team', 'technician', 'items.inventoryItem'])
             ->findOrFail($checklistId);
 
-        if ($checklist->status === 'Pending') {
+        if (in_array($checklist->status, [ToolChecklist::STATUS_PENDING, ToolChecklist::STATUS_PARTIALLY_APPROVED, 'partially_approved'], true)) {
             throw ValidationException::withMessages([
                 'status' => ['Tool custody status can only be updated after the checklist is approved.'],
             ]);
@@ -1691,17 +1939,114 @@ class ToolChecklistController extends Controller
     }
 
     /**
-     * Tools Man declares the checklist COMPLETE.
-     * STRICT VALIDATION: Cannot be completed if any tool is still in 'assigned' status!
+     * Stage 1 Completion: Tools Man reviews returned tools/materials and partially completes the checklist.
+     * STRICT VALIDATION: Cannot be partially completed if any tool is still in 'assigned' status.
+     */
+    public function partialComplete(Request $request, int $checklistId): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! in_array((int) $user->role_id, [1, 4], true)) {
+            abort(403, 'Only Tools Man or Super Admin can partially complete checklists.');
+        }
+
+        $checklist = ToolChecklist::with(['items'])->findOrFail($checklistId);
+
+        if ($checklist->status !== ToolChecklist::STATUS_APPROVED) {
+            throw ValidationException::withMessages([
+                'status' => ['Only approved checklists can be partially completed by Tools Man.'],
+            ]);
+        }
+
+        $unresolvedTools = $checklist->items->filter(function ($item) {
+            return strtolower($item->item_type ?? '') === 'tool' && $item->status === 'assigned';
+        });
+
+        if ($unresolvedTools->count() > 0) {
+            throw ValidationException::withMessages([
+                'status' => [
+                    sprintf(
+                        'Checklist cannot be partially completed! There are %d tool(s) still in "assigned" status. All tools must be marked as returned, damaged, or lost first.',
+                        $unresolvedTools->count()
+                    ),
+                ],
+            ]);
+        }
+
+        $userId = (int) $user->user_id;
+
+        $checklist->update([
+            'status' => ToolChecklist::STATUS_PARTIALLY_COMPLETED,
+            'partially_completed_by' => $userId,
+            'partially_completed_at' => now(),
+        ]);
+
+        $freshChecklist = $checklist->fresh([
+            'booking.client',
+            'booking.service',
+            'booking.leadTechnician',
+            'booking.assistantTechnician',
+            'team',
+            'technician',
+            'template',
+            'partiallyApprovedBy',
+            'approvedBy',
+            'partiallyCompletedBy',
+            'completedBy',
+            'items.inventoryItem',
+        ]);
+
+        if ($freshChecklist && $freshChecklist->booking_id) {
+            foreach ($freshChecklist->items as $item) {
+                DB::table('tool_checkouts')
+                    ->where('booking_id', $freshChecklist->booking_id)
+                    ->where('item_id', $item->item_id)
+                    ->update([
+                        'notes' => $this->buildChecklistLogDescription($freshChecklist, $item),
+                        'updated_at' => now(),
+                    ]);
+            }
+        }
+
+        DB::table('activity_logs')->insert([
+            'user_id' => $userId,
+            'action_type' => 'COMPLETE_CHECKLIST',
+            'description' => sprintf('%s partially completed tool checklist #%d for Booking #%d (forwarded to Manager for final completion).', $user->name, $checklist->checklist_id, $checklist->booking_id),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $quotations = $this->loadQuotationsByBooking($freshChecklist->booking_id ? [(int) $freshChecklist->booking_id] : []);
+
+        return response()->json([
+            'message' => 'Checklist partially completed and forwarded to Manager for final completion.',
+            'data' => $this->formatChecklist($freshChecklist, $quotations),
+        ]);
+    }
+
+    /**
+     * Stage 2 Completion: Manager (or Super Admin) declares the partially completed checklist FULLY COMPLETE.
+     * STRICT VALIDATION: Requires Partially Completed status and zero tools in 'assigned' status.
      */
     public function complete(Request $request, int $checklistId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
-            abort(403, 'Unauthorized.');
+        if (! $user || ! in_array((int) $user->role_id, [1, 2], true)) {
+            abort(403, 'Only Manager or Super Admin can declare checklists fully complete.');
         }
 
         $checklist = ToolChecklist::with(['items'])->findOrFail($checklistId);
+
+        if ($checklist->status === ToolChecklist::STATUS_APPROVED) {
+            throw ValidationException::withMessages([
+                'status' => ['Checklist must be partially completed by Tools Man before final completion.'],
+            ]);
+        }
+
+        if (! in_array($checklist->status, [ToolChecklist::STATUS_PARTIALLY_COMPLETED, 'partially_completed'], true)) {
+            throw ValidationException::withMessages([
+                'status' => ["Checklist #{$checklist->checklist_id} cannot be completed from status \"{$checklist->status}\"."],
+            ]);
+        }
 
         // Check if any tool items are still 'assigned' (case-insensitive check)
         $unresolvedTools = $checklist->items->filter(function ($item) {
@@ -1722,12 +2067,25 @@ class ToolChecklistController extends Controller
         $userId = (int) $user->user_id;
 
         $checklist->update([
-            'status' => 'Completed',
+            'status' => ToolChecklist::STATUS_COMPLETED,
             'completed_by' => $userId,
             'completed_at' => now(),
         ]);
 
-        $freshChecklist = $checklist->fresh(['booking.client', 'booking.service', 'team', 'technician', 'items.inventoryItem', 'approvedBy', 'completedBy']);
+        $freshChecklist = $checklist->fresh([
+            'booking.client',
+            'booking.service',
+            'booking.leadTechnician',
+            'booking.assistantTechnician',
+            'team',
+            'technician',
+            'template',
+            'partiallyApprovedBy',
+            'approvedBy',
+            'partiallyCompletedBy',
+            'completedBy',
+            'items.inventoryItem',
+        ]);
 
         if ($freshChecklist && $freshChecklist->booking_id) {
             foreach ($freshChecklist->items as $item) {
@@ -1772,9 +2130,109 @@ class ToolChecklistController extends Controller
             'updated_at' => now(),
         ]);
 
+        $quotations = $this->loadQuotationsByBooking($freshChecklist->booking_id ? [(int) $freshChecklist->booking_id] : []);
+
         return response()->json([
             'message' => 'Checklist successfully declared complete and recorded!',
-            'data' => $this->formatChecklist($freshChecklist),
+            'data' => $this->formatChecklist($freshChecklist, $quotations),
+        ]);
+    }
+
+    /**
+     * Undo checklist completion:
+     * - Partially Completed -> Approved (Tools Man, Manager, Super Admin)
+     * - Completed -> Partially Completed (Manager, Super Admin; blocked if booking is Completed/Cancelled)
+     */
+    public function undoComplete(Request $request, int $checklistId): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
+            abort(403, 'Unauthorized.');
+        }
+
+        $checklist = ToolChecklist::with(['booking', 'items'])->findOrFail($checklistId);
+        $roleId = (int) $user->role_id;
+
+        if ($checklist->booking && in_array($checklist->booking->booking_status, ['Completed', 'Cancelled'], true)) {
+            throw ValidationException::withMessages([
+                'status' => [
+                    sprintf(
+                        'Cannot undo completion because Booking #%d is already %s.',
+                        $checklist->booking_id,
+                        $checklist->booking->booking_status
+                    ),
+                ],
+            ]);
+        }
+
+        if (in_array($checklist->status, [ToolChecklist::STATUS_PARTIALLY_COMPLETED, 'partially_completed'], true)) {
+            $checklist->update([
+                'status' => ToolChecklist::STATUS_APPROVED,
+                'partially_completed_by' => null,
+                'partially_completed_at' => null,
+            ]);
+            $message = 'Partial completion undone. Status reverted to Approved.';
+            $logDesc = sprintf('%s undid partial completion for Checklist #%d (Booking #%d) and reopened it to Approved.', $user->name, $checklist->checklist_id, $checklist->booking_id);
+        } elseif ($checklist->status === ToolChecklist::STATUS_COMPLETED) {
+            if (! in_array($roleId, [1, 2], true)) {
+                abort(403, 'Only Manager or Super Admin can undo a fully completed checklist.');
+            }
+            $revertStatus = $checklist->partially_completed_at
+                ? ToolChecklist::STATUS_PARTIALLY_COMPLETED
+                : ToolChecklist::STATUS_APPROVED;
+            $checklist->update([
+                'status' => $revertStatus,
+                'completed_by' => null,
+                'completed_at' => null,
+            ]);
+            $message = "Checklist completion undone. Status reverted to {$revertStatus}.";
+            $logDesc = sprintf('%s undid completion for Checklist #%d (Booking #%d) and reverted it to %s.', $user->name, $checklist->checklist_id, $checklist->booking_id, $revertStatus);
+        } else {
+            throw ValidationException::withMessages([
+                'status' => ['Only partially completed or completed checklists can be undone.'],
+            ]);
+        }
+
+        $freshChecklist = $checklist->fresh([
+            'booking.client',
+            'booking.service',
+            'booking.leadTechnician',
+            'booking.assistantTechnician',
+            'team',
+            'technician',
+            'template',
+            'partiallyApprovedBy',
+            'approvedBy',
+            'partiallyCompletedBy',
+            'completedBy',
+            'items.inventoryItem',
+        ]);
+
+        if ($freshChecklist && $freshChecklist->booking_id) {
+            foreach ($freshChecklist->items as $item) {
+                DB::table('tool_checkouts')
+                    ->where('booking_id', $freshChecklist->booking_id)
+                    ->where('item_id', $item->item_id)
+                    ->update([
+                        'notes' => $this->buildChecklistLogDescription($freshChecklist, $item),
+                        'updated_at' => now(),
+                    ]);
+            }
+        }
+
+        DB::table('activity_logs')->insert([
+            'user_id' => (int) $user->user_id,
+            'action_type' => 'UPDATE',
+            'description' => $logDesc,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $quotations = $this->loadQuotationsByBooking($freshChecklist->booking_id ? [(int) $freshChecklist->booking_id] : []);
+
+        return response()->json([
+            'message' => $message,
+            'data' => $this->formatChecklist($freshChecklist, $quotations),
         ]);
     }
 
@@ -1823,9 +2281,164 @@ class ToolChecklistController extends Controller
     }
 
     /**
+     * Load latest Quotation document per booking_id in one batch query.
+     *
+     * @param  array<int>  $bookingIds
+     * @return array<int, array<string, mixed>>
+     */
+    protected function loadQuotationsByBooking(array $bookingIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $bookingIds))));
+        if (empty($ids)) {
+            return [];
+        }
+
+        $docs = DB::table('documents')
+            ->where('document_type', Document::TYPE_QUOTATION)
+            ->whereIn('booking_id', $ids)
+            ->orderByDesc('doc_id')
+            ->get([
+                'doc_id',
+                'booking_id',
+                'document_number',
+                'client_name',
+                'grand_total',
+                'status',
+                'issue_date',
+                'created_at',
+            ]);
+
+        $map = [];
+        foreach ($docs as $doc) {
+            $bId = (int) $doc->booking_id;
+            if (! isset($map[$bId])) {
+                $map[$bId] = [
+                    'doc_id' => (int) $doc->doc_id,
+                    'booking_id' => $bId,
+                    'document_number' => $doc->document_number,
+                    'client_name' => $doc->client_name,
+                    'grand_total' => (float) ($doc->grand_total ?? 0),
+                    'status' => $doc->status,
+                    'issue_date' => $doc->issue_date,
+                    'created_at' => $doc->created_at,
+                ];
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Find a Quotation document for a single booking:
+     * 1) Explicitly linked via documents.booking_id = booking_id
+     * 2) Fallback: unlinked quotation (booking_id IS NULL) created for the same client name on/after booking creation.
+     */
+    protected function findQuotationForBooking(?Booking $booking): ?array
+    {
+        if (! $booking || ! $booking->booking_id) {
+            return null;
+        }
+
+        $bId = (int) $booking->booking_id;
+
+        $direct = DB::table('documents')
+            ->where('document_type', Document::TYPE_QUOTATION)
+            ->where('booking_id', $bId)
+            ->orderByDesc('doc_id')
+            ->first(['doc_id', 'booking_id', 'document_number', 'client_name', 'grand_total', 'status', 'issue_date', 'created_at']);
+
+        if ($direct) {
+            return [
+                'doc_id' => (int) $direct->doc_id,
+                'booking_id' => $bId,
+                'document_number' => $direct->document_number,
+                'client_name' => $direct->client_name,
+                'grand_total' => (float) ($direct->grand_total ?? 0),
+                'status' => $direct->status,
+                'issue_date' => $direct->issue_date,
+                'created_at' => $direct->created_at,
+            ];
+        }
+
+        // Check unlinked quotations for this booking's client created on or after the booking date
+        $clientNames = $this->collectClientNameVariants($booking);
+        if (empty($clientNames)) {
+            return null;
+        }
+
+        $unlinkedDocs = DB::table('documents')
+            ->where('document_type', Document::TYPE_QUOTATION)
+            ->whereNull('booking_id')
+            ->when($booking->created_at, fn ($q) => $q->where('created_at', '>=', $booking->created_at->copy()->subDay()))
+            ->orderByDesc('doc_id')
+            ->get(['doc_id', 'booking_id', 'document_number', 'client_name', 'grand_total', 'status', 'issue_date', 'created_at']);
+
+        foreach ($unlinkedDocs as $doc) {
+            $docClient = strtolower(preg_replace('/\s+/', ' ', trim((string) ($doc->client_name ?? ''))) ?? '');
+            if ($docClient !== '' && in_array($docClient, $clientNames, true)) {
+                return [
+                    'doc_id' => (int) $doc->doc_id,
+                    'booking_id' => null,
+                    'document_number' => $doc->document_number,
+                    'client_name' => $doc->client_name,
+                    'grand_total' => (float) ($doc->grand_total ?? 0),
+                    'status' => $doc->status,
+                    'issue_date' => $doc->issue_date,
+                    'created_at' => $doc->created_at,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function collectClientNameVariants(?Booking $booking): array
+    {
+        $client = $booking?->client;
+        if (! $client && $booking?->client_id) {
+            $client = DB::table('users')
+                ->where('user_id', $booking->client_id)
+                ->first(['given_name', 'middle_name', 'last_name']);
+        }
+        if (! $client) {
+            return [];
+        }
+
+        $variants = [];
+        $full = strtolower(preg_replace('/\s+/', ' ', trim(implode(' ', array_filter([
+            $client->given_name ?? '',
+            $client->middle_name ?? '',
+            $client->last_name ?? '',
+        ])))) ?? '');
+        if ($full !== '') {
+            $variants[] = $full;
+        }
+
+        $short = strtolower(preg_replace('/\s+/', ' ', trim(implode(' ', array_filter([
+            $client->given_name ?? '',
+            $client->last_name ?? '',
+        ])))) ?? '');
+        if ($short !== '') {
+            $variants[] = $short;
+        }
+
+        if (! empty($client->company_name)) {
+            $company = strtolower(preg_replace('/\s+/', ' ', trim((string) $client->company_name)) ?? '');
+            if ($company !== '') {
+                $variants[] = $company;
+            }
+        }
+
+        return array_values(array_unique($variants));
+    }
+
+    /**
      * Formats checklist model into JSON friendly response.
      */
-    protected function formatChecklist(ToolChecklist $c): array
+    protected function formatChecklist(ToolChecklist $c, array $quotationsByBooking = []): array
     {
         $hasUnresolved = $c->items->contains(fn ($i) => strtolower($i->item_type ?? '') === 'tool' && $i->status === 'assigned');
         $isOcular = $this->isOcularBooking($c->booking);
@@ -1839,13 +2452,25 @@ class ToolChecklistController extends Controller
             : (($leadName && $assistantName) ? "{$leadName} & {$assistantName}" : ($leadName ?: ($assistantName ?: null)));
         $teamName = $c->team ? $c->team->team_name : $dynamicTeam;
 
+        $bookingIdInt = $c->booking_id ? (int) $c->booking_id : 0;
+        $quotation = $bookingIdInt > 0 ? ($quotationsByBooking[$bookingIdInt] ?? null) : null;
+        if ($quotation === null && $c->booking) {
+            $quotation = $this->findQuotationForBooking($c->booking);
+        }
+
+        $statusKey = strtolower(str_replace(' ', '_', (string) $c->status));
+
         return [
             'checklist_id' => (int) $c->checklist_id,
-            'booking_id' => (int) $c->booking_id,
+            'booking_id' => $bookingIdInt,
             'is_ocular_inspection' => $isOcular,
+            'checklist_template_id' => $c->checklist_template_id ? (int) $c->checklist_template_id : null,
+            'template_name' => $c->template?->name,
+            'is_custom' => empty($c->checklist_template_id),
             'client_name' => $c->booking?->client ? $c->booking->client->name : ($c->booking ? 'Customer' : '—'),
             'service_name' => $c->booking?->service?->service_name ?? ($c->booking ? 'Aircon Service' : '—'),
             'status' => $c->status,
+            'status_key' => $statusKey,
             'notes' => $c->notes,
             'technician_id' => (int) $c->technician_id,
             'technician_name' => $c->technician ? $c->technician->name : null,
@@ -1853,17 +2478,29 @@ class ToolChecklistController extends Controller
             'assistant_technician_name' => $assistantName,
             'team_id' => $c->team_id ? (int) $c->team_id : null,
             'team_name' => $teamName,
+            'partially_approved_by' => $c->partially_approved_by ? (int) $c->partially_approved_by : null,
+            'partially_approved_by_name' => $c->partiallyApprovedBy ? $c->partiallyApprovedBy->name : null,
+            'partially_approved_at' => $c->partially_approved_at?->toISOString(),
             'approved_by_name' => $c->approvedBy ? $c->approvedBy->name : null,
             'approved_at' => $c->approved_at?->toISOString(),
+            'partially_completed_by' => $c->partially_completed_by ? (int) $c->partially_completed_by : null,
+            'partially_completed_by_name' => $c->partiallyCompletedBy ? $c->partiallyCompletedBy->name : null,
+            'partially_completed_at' => $c->partially_completed_at?->toISOString(),
             'completed_by_name' => $c->completedBy ? $c->completedBy->name : null,
             'completed_at' => $c->completed_at?->toISOString(),
             'created_at' => $c->created_at?->toISOString(),
             'has_unresolved_tools' => $hasUnresolved,
+            'has_quotation' => $quotation !== null,
+            'quotation' => $quotation,
             'booking' => $c->booking ? [
                 'booking_id' => (int) $c->booking->booking_id,
+                'service_id' => (int) $c->booking->service_id,
                 'booking_status' => $c->booking->booking_status,
+                'quotation_status' => $c->booking->quotation_status ?? null,
                 'scheduled_date' => $c->booking->scheduled_date?->toISOString(),
                 'service_name' => $c->booking->service?->service_name ?? 'Aircon Service',
+                'service_base_price' => $c->booking->service?->base_price !== null ? (float) $c->booking->service->base_price : null,
+                'units_data' => is_array($c->booking->units_data) ? $c->booking->units_data : [],
                 'client_name' => $c->booking->client ? $c->booking->client->name : 'Customer',
                 'client_contact' => $c->booking->client?->contact_number,
                 'client_address' => $c->booking->client?->address,
@@ -1902,6 +2539,8 @@ class ToolChecklistController extends Controller
                     'quantity_approved' => (int) $item->quantity_approved,
                     'quantity_returned' => $returnedQty,
                     'quantity_used' => $isTool ? $approvedQty : max(0, $approvedQty - $returnedQty),
+                    'selling_price' => $item->inventoryItem?->selling_price !== null ? (float) $item->inventoryItem->selling_price : null,
+                    'capital' => $item->inventoryItem?->capital !== null ? (float) $item->inventoryItem->capital : null,
                     'status' => $itemStatus,
                     'inventory_status' => $item->inventoryItem?->status,
                     'notes' => $item->notes,

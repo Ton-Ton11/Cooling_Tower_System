@@ -1225,7 +1225,7 @@ function ClientCustomerCombobox({
 }
 
 // ── Main Documents Component ─────────────────────────────────────────────────
-function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
+function Documents({ addToast, endpoints, currentUser: propCurrentUser, navMeta, onNavigate }) {
     const ep = endpoints ?? SUPER_ADMIN_ENDPOINTS;
     const { auth = {} } = usePage()?.props || {};
     const authUser = propCurrentUser || auth?.user || null;
@@ -1366,6 +1366,7 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
     const [form, setForm] = useState({
         document_type: DOC_TYPE_QUOTATION,
         document_number: "QU-01",
+        booking_id: null,
         client_name: "",
         client_address: "",
         attention_to: "",
@@ -1390,6 +1391,18 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
     });
 
     const [showCompanySettings, setShowCompanySettings] = useState(false);
+    const [checklistReturnCtx, setChecklistReturnCtx] = useState(null);
+    const handledChecklistRef = useRef(null);
+    const nextNumbersRef = useRef(nextNumbers);
+    const resolveSignatoriesRef = useRef(resolveFormSignatories);
+
+    useEffect(() => {
+        nextNumbersRef.current = nextNumbers;
+    }, [nextNumbers]);
+
+    useEffect(() => {
+        resolveSignatoriesRef.current = resolveFormSignatories;
+    }, [resolveFormSignatories]);
 
     const fetchDocuments = useCallback(
         async (showLoader = true) => {
@@ -1510,9 +1523,11 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
 
         setEditingId(null);
         setShowCompanySettings(false);
+        setChecklistReturnCtx(null);
         setForm({
             document_type: docType,
             document_number: suggestedNum,
+            booking_id: null,
             client_name: "",
             client_address: "",
             attention_to: "",
@@ -1561,6 +1576,7 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
         setForm({
             document_type: docType,
             document_number: doc.document_number || "",
+            booking_id: doc.booking_id || null,
             client_name: doc.client_name || "",
             client_address: doc.client_address || "",
             attention_to: doc.attention_to || "",
@@ -1585,6 +1601,94 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
         });
         setViewMode("form");
     };
+
+    // Bridge from Partially Approved Checklist: pre-fill the existing Quotation form cleanly
+    useEffect(() => {
+        const checklist = navMeta?.createQuotationFromChecklist;
+        if (!checklist || !checklist.checklist_id) return;
+        const token = navMeta?.requestToken
+            ? `${checklist.checklist_id}-${navMeta.requestToken}`
+            : `${checklist.checklist_id}-${checklist.booking_id}`;
+        if (handledChecklistRef.current === token) return;
+        handledChecklistRef.current = token;
+
+        const initialNum = nextNumbersRef.current?.[DOC_TYPE_QUOTATION] || "QU-01";
+        const sigDefaults = resolveSignatoriesRef.current(null);
+        const checklistItems = Array.isArray(checklist.items) ? checklist.items : [];
+        const prefilledItems =
+            checklistItems.length > 0
+                ? checklistItems.map((it, idx) => {
+                      const qty = Number(it.quantity_approved ?? it.quantity_requested ?? 1);
+                      const basePrice =
+                          it.selling_price !== null && it.selling_price !== undefined && Number(it.selling_price) > 0
+                              ? Number(it.selling_price)
+                              : it.capital !== null && it.capital !== undefined && Number(it.capital) > 0
+                                ? Number(it.capital)
+                                : 0;
+                      return {
+                          uid: `cl-${it.id || idx}-${Date.now()}`,
+                          description: it.unit
+                              ? `${it.item_name} (${it.unit})`
+                              : it.item_name || "Item",
+                          quantity: qty.toFixed(2),
+                          unit_price: basePrice.toFixed(2),
+                          discount: "",
+                          tax_rate: "",
+                      };
+                  })
+                : [createEmptyItemRow(DOC_TYPE_QUOTATION)];
+
+        setEditingId(null);
+        setShowCompanySettings(false);
+        setChecklistReturnCtx({
+            returnToPage: navMeta?.returnToPage || "checklists",
+            returnChecklistId: navMeta?.returnChecklistId || checklist.checklist_id,
+            bookingId: checklist.booking_id,
+        });
+        setForm({
+            document_type: DOC_TYPE_QUOTATION,
+            document_number: initialNum,
+            booking_id: checklist.booking_id ? Number(checklist.booking_id) : null,
+            client_name: checklist.client_name || checklist.booking?.client_name || "",
+            client_address: checklist.booking?.client_address || "",
+            attention_to: "",
+            subject: `${checklist.service_name || checklist.booking?.service_name || "Aircon Service"} — Booking #${checklist.booking_id}`,
+            issue_date: todayStr,
+            due_date: defaultExpiryStr,
+            expiry_date: defaultExpiryStr,
+            tax_mode: "inclusive",
+            inclusions: DEFAULT_QUOTATION_TERMS.inclusions,
+            exclusions: DEFAULT_QUOTATION_TERMS.exclusions,
+            workmanship: DEFAULT_QUOTATION_TERMS.workmanship,
+            payment_terms: DEFAULT_QUOTATION_TERMS.payment_terms,
+            ...sigDefaults,
+            received_by_name: "",
+            received_date: "",
+            notes: "",
+            company: { ...DEFAULT_COMPANY_INFO },
+            items: prefilledItems,
+        });
+        setViewMode("form");
+
+        let active = true;
+        window.axios
+            .get(ep.nextDocumentNumber(DOC_TYPE_QUOTATION))
+            .then(({ data }) => {
+                if (active && data?.document_number) {
+                    setForm((prev) => ({
+                        ...prev,
+                        document_number: data.document_number,
+                    }));
+                }
+            })
+            .catch(() => {
+                // fallback to cached next number
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [navMeta, ep, todayStr, defaultExpiryStr]);
 
     // View saved document preview
     const handleViewDocument = (doc) => {
@@ -1701,6 +1805,7 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
         const payload = {
             document_type: form.document_type,
             document_number: form.document_number.trim() || null,
+            booking_id: form.booking_id ? Number(form.booking_id) : null,
             client_name: form.client_name.trim(),
             client_address: form.client_address.trim() || null,
             attention_to: form.attention_to.trim() || null,
@@ -1740,24 +1845,32 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
         };
 
         try {
+            let savedDoc = null;
             if (editingId) {
                 const { data } = await window.axios.put(
                     ep.updateDocument(editingId),
                     payload,
                 );
+                savedDoc = data?.data || null;
                 addToast(data?.message || "Document updated successfully.");
             } else {
                 const { data } = await window.axios.post(
                     ep.documents,
                     payload,
                 );
+                savedDoc = data?.data || null;
                 addToast(data?.message || "Document created and saved successfully.");
             }
 
             setShowLivePreviewModal(false);
-            setViewMode("dashboard");
             setEditingId(null);
             await fetchDocuments(false);
+            if (checklistReturnCtx && savedDoc) {
+                setViewingDoc(savedDoc);
+                setViewMode("view");
+            } else {
+                setViewMode("dashboard");
+            }
         } catch (error) {
             addToast(
                 extractErrorMessage(error, "Unable to save the document."),
@@ -1847,6 +1960,22 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser }) {
                     </div>
 
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                        {checklistReturnCtx && typeof onNavigate === "function" && (
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ background: "#16A34A", borderColor: "#15803D" }}
+                                onClick={() => {
+                                    const ctx = checklistReturnCtx;
+                                    setChecklistReturnCtx(null);
+                                    onNavigate(ctx.returnToPage || "checklists", {
+                                        openChecklistId: ctx.returnChecklistId,
+                                    });
+                                }}
+                            >
+                                <span>Return to Checklist &amp; Approve</span>
+                            </button>
+                        )}
                         <button
                             className="btn-secondary"
                             onClick={() => handleStartEdit(viewingDoc)}

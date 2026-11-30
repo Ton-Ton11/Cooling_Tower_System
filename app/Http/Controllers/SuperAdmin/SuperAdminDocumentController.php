@@ -349,10 +349,19 @@ class SuperAdminDocumentController extends SuperAdminBaseController
 
             $resolvedSignatures = $this->resolvePersistedSignatures($request, $validated, $signatories);
 
+            $resolvedBookingId = ! empty($validated['booking_id'])
+                ? (int) $validated['booking_id']
+                : ($docType === Document::TYPE_QUOTATION
+                    ? $this->resolveMatchingBookingIdForQuotation(
+                        trim($validated['client_name']),
+                        isset($validated['subject']) ? trim((string) $validated['subject']) : null
+                    )
+                    : null);
+
             $document = Document::create([
                 'document_number' => $docNumber,
                 'document_type' => $docType,
-                'booking_id' => $validated['booking_id'] ?? null,
+                'booking_id' => $resolvedBookingId,
                 'created_by' => (int) $request->user()->user_id,
                 'form_name' => $formName,
                 'client_name' => trim($validated['client_name']),
@@ -397,6 +406,20 @@ class SuperAdminDocumentController extends SuperAdminBaseController
                     'tax_rate' => $item['tax_rate'],
                     'amount' => $item['amount'],
                 ]);
+            }
+
+            // Link quotation status on booking without prematurely transitioning booking_status
+            if ($docType === Document::TYPE_QUOTATION && ! empty($resolvedBookingId)) {
+                DB::table('bookings')
+                    ->where('booking_id', $resolvedBookingId)
+                    ->where(function ($q) {
+                        $q->whereNull('quotation_status')
+                            ->orWhere('quotation_status', 'Pending Assessment');
+                    })
+                    ->update([
+                        'quotation_status' => 'Quotation Issued',
+                        'updated_at' => now(),
+                    ]);
             }
 
             $this->logActivity(
@@ -530,6 +553,20 @@ class SuperAdminDocumentController extends SuperAdminBaseController
                 ]);
             }
 
+            // Link quotation status on booking without prematurely transitioning booking_status
+            if ($docType === Document::TYPE_QUOTATION && ! empty($validated['booking_id'])) {
+                DB::table('bookings')
+                    ->where('booking_id', (int) $validated['booking_id'])
+                    ->where(function ($q) {
+                        $q->whereNull('quotation_status')
+                            ->orWhere('quotation_status', 'Pending Assessment');
+                    })
+                    ->update([
+                        'quotation_status' => 'Quotation Issued',
+                        'updated_at' => now(),
+                    ]);
+            }
+
             $this->logActivity(
                 (int) $request->user()->user_id,
                 'UPDATE',
@@ -635,6 +672,73 @@ class SuperAdminDocumentController extends SuperAdminBaseController
             'isPrintMode' => true,
             'pdfDownloadUrl' => $pdfDownloadUrl,
         ]);
+    }
+
+    /**
+     * When a quotation is created from Documents/Forms without an explicit booking_id,
+     * auto-resolve the active booking for that client (preferring one with a Partially Approved checklist).
+     */
+    protected function resolveMatchingBookingIdForQuotation(string $clientName, ?string $subject = null): ?int
+    {
+        if ($subject && preg_match('/Booking\s*#(\d+)/i', $subject, $m)) {
+            $parsedId = (int) $m[1];
+            if ($parsedId > 0 && DB::table('bookings')->where('booking_id', $parsedId)->exists()) {
+                return $parsedId;
+            }
+        }
+
+        $normalized = strtolower(preg_replace('/\s+/', ' ', trim($clientName)) ?? '');
+        if ($normalized === '') {
+            return null;
+        }
+
+        $hasCompanyCol = Schema::hasColumn('users', 'company_name');
+        $matchingClientIds = DB::table('users')
+            ->where('role_id', 6)
+            ->get(array_filter(['user_id', 'given_name', 'middle_name', 'last_name', $hasCompanyCol ? 'company_name' : null]))
+            ->filter(function ($u) use ($normalized, $hasCompanyCol) {
+                $full = strtolower(preg_replace('/\s+/', ' ', trim(implode(' ', array_filter([$u->given_name ?? '', $u->middle_name ?? '', $u->last_name ?? ''])))) ?? '');
+                $short = strtolower(preg_replace('/\s+/', ' ', trim(implode(' ', array_filter([$u->given_name ?? '', $u->last_name ?? ''])))) ?? '');
+                $company = $hasCompanyCol ? strtolower(preg_replace('/\s+/', ' ', trim((string) ($u->company_name ?? ''))) ?? '') : '';
+
+                return $full === $normalized || $short === $normalized || ($company !== '' && $company === $normalized);
+            })
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+
+        if (empty($matchingClientIds)) {
+            return null;
+        }
+
+        // Prefer a booking with a Partially Approved checklist that doesn't already have a quotation linked
+        $partialBookingId = DB::table('tool_checklists')
+            ->join('bookings', 'bookings.booking_id', '=', 'tool_checklists.booking_id')
+            ->whereIn('bookings.client_id', $matchingClientIds)
+            ->whereIn('tool_checklists.status', ['Partially Approved', 'partially_approved'])
+            ->whereNotExists(function ($sub) {
+                $sub->select(DB::raw(1))
+                    ->from('documents')
+                    ->whereColumn('documents.booking_id', 'bookings.booking_id')
+                    ->where('documents.document_type', Document::TYPE_QUOTATION);
+            })
+            ->orderByDesc('tool_checklists.checklist_id')
+            ->value('bookings.booking_id');
+
+        if ($partialBookingId) {
+            return (int) $partialBookingId;
+        }
+
+        // Fallback: latest non-ocular Approved/Pending/In-Progress booking with a Partially Approved or Pending checklist
+        $fallbackBookingId = DB::table('tool_checklists')
+            ->join('bookings', 'bookings.booking_id', '=', 'tool_checklists.booking_id')
+            ->whereIn('bookings.client_id', $matchingClientIds)
+            ->whereIn('tool_checklists.status', ['Partially Approved', 'partially_approved', 'Pending'])
+            ->orderByDesc('tool_checklists.checklist_id')
+            ->value('bookings.booking_id');
+
+        return $fallbackBookingId ? (int) $fallbackBookingId : null;
     }
 
     /**

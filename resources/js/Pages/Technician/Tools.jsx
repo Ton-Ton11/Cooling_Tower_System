@@ -127,7 +127,16 @@ export default function TechnicianTools({ addToast, onNavigate, onDataChanged })
         checklists.forEach((cl) => {
             const clStatus = (cl.status || "").toLowerCase();
             const bookingStatus = (cl.booking?.booking_status || cl.booking_status || "").toLowerCase();
-            if (clStatus === "pending" || clStatus === "completed" || bookingStatus === "completed" || bookingStatus === "cancelled") return;
+            if (
+                clStatus === "pending" ||
+                clStatus === "partially approved" ||
+                clStatus === "partially_approved" ||
+                clStatus === "partially completed" ||
+                clStatus === "partially_completed" ||
+                clStatus === "completed" ||
+                bookingStatus === "completed" ||
+                bookingStatus === "cancelled"
+            ) return;
             const items = Array.isArray(cl.items) ? cl.items : [];
             items.forEach((item) => {
                 if ((item.item_type || "").toLowerCase() !== "tool") return;

@@ -35,6 +35,7 @@ class ManagerDashboardController extends ManagerBaseController
             'pending_bookings'               => DB::table('bookings')->where('booking_status', 'Pending')->count(),
             'active_bookings'                => DB::table('bookings')->whereIn('booking_status', ['Approved', 'In-Progress'])->count(),
             'completed_bookings'             => DB::table('bookings')->where('booking_status', 'Completed')->count(),
+            'pending_checklists'             => DB::table('tool_checklists')->whereIn('status', ['Partially Approved', 'Partially Completed'])->count(),
             'announcements'                  => \App\Services\AnnouncementReadService::unreadCountForUser((int) $request->user()->user_id, (int) $request->user()->role_id),
             'pending_reports'                => $pendingReportsCount,
             'unread_customer_chat'           => $unreadCustomerChatsCount,

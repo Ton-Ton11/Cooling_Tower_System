@@ -1,6 +1,7 @@
 import RoleShell from '../../Layouts/RoleShell';
 import Overview from './Overview';
 import Bookings from '../Shared/Bookings';
+import Checklists from '../Shared/Checklists';
 import BusinessCustomerVerification from '../Shared/BusinessCustomerVerification';
 import SalesRecords from '../Shared/SalesRecords';
 import Documents from '../Shared/Documents';
@@ -14,6 +15,7 @@ import { MANAGER_ENDPOINTS } from '../../utils/superAdmin';
 const ic = {
     dashboard: "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
     bookings: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    checklists: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4",
     business: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
     sales: "M18 20V10 M12 20V4 M6 20v-6",
     documents: "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8",
@@ -27,6 +29,7 @@ const ic = {
 const navItems = [
     { id: "dashboard", label: "Dashboard", icon: ic.dashboard },
     { id: "bookings", label: "Bookings", icon: ic.bookings },
+    { id: "checklists", label: "Checklists", icon: ic.checklists },
     { id: "business_customer", label: "Business Customer", icon: ic.business },
     { id: "reports", label: "Customer Reports & Chat", icon: ic.reports },
     { id: "certificates", label: "Certificate Monitoring", icon: ic.certificates },
@@ -56,6 +59,17 @@ export default function Dashboard() {
                 endpoints={MANAGER_ENDPOINTS}
                 navMeta={navMeta}
                 defaultTab="All"
+            />
+        ),
+        checklists: (
+            <Checklists
+                key={`manager-checklists-${navNonce || 0}`}
+                addToast={addToast}
+                onDataChanged={handleDataChanged}
+                endpoints={MANAGER_ENDPOINTS}
+                currentUser={currentUser}
+                onNavigate={onNavigate}
+                navMeta={navMeta}
             />
         ),
         business_customer: (
@@ -92,6 +106,8 @@ export default function Dashboard() {
                 addToast={addToast}
                 endpoints={MANAGER_ENDPOINTS}
                 currentUser={currentUser}
+                navMeta={navMeta}
+                onNavigate={onNavigate}
             />
         ),
         catalog: (

@@ -35,13 +35,25 @@ export const SUPER_ADMIN_ENDPOINTS = {
 
     // Tool Checklists
     checklists: "/super-admin/checklists",
+    partialApproveChecklist: (id) => `/super-admin/checklists/${id}/partial-approve`,
     approveChecklist: (id) => `/super-admin/checklists/${id}/approve`,
     updateChecklistItems: (id) => `/super-admin/checklists/${id}/items`,
     removeChecklistItems: (id) => `/super-admin/checklists/${id}/items`,
     updateToolStatus: (checklistId, itemId) => `/super-admin/checklists/${checklistId}/items/${itemId}/status`,
     updateChecklistBatchStatus: (checklistId) => `/super-admin/checklists/${checklistId}/items/batch-status`,
     returnChecklistMaterial: (checklistId, itemId) => `/super-admin/checklists/${checklistId}/items/${itemId}/return-material`,
+    partialCompleteChecklist: (id) => `/super-admin/checklists/${id}/partial-complete`,
     completeChecklist: (id) => `/super-admin/checklists/${id}/complete`,
+    undoCompleteChecklist: (id) => `/super-admin/checklists/${id}/undo-complete`,
+
+    // Dynamic Checklist Templates
+    checklistTemplates: "/super-admin/checklist-templates",
+    storeChecklistTemplate: "/super-admin/checklist-templates",
+    updateChecklistTemplate: (id) => `/super-admin/checklist-templates/${id}`,
+    archiveChecklistTemplate: (id) => `/super-admin/checklist-templates/${id}/archive`,
+    restoreChecklistTemplate: (id) => `/super-admin/checklist-templates/${id}/restore`,
+    deleteChecklistTemplate: (id) => `/super-admin/checklist-templates/${id}`,
+    bookingChecklistTemplates: (bookingId) => `/super-admin/bookings/${bookingId}/checklist-templates`,
 
     // Dynamic Roles
     roles: "/super-admin/roles",
@@ -188,6 +200,18 @@ export const MANAGER_ENDPOINTS = {
     downloadDocumentPdf: (docId) => `/manager/documents/${docId}/pdf`,
     printDocument: (docId) => `/manager/documents/${docId}/print`,
 
+    // Tool Checklists (Stage 2 Review & Final Approval)
+    checklists: "/manager/checklists",
+    approveChecklist: (id) => `/manager/checklists/${id}/approve`,
+    updateChecklistItems: (id) => `/manager/checklists/${id}/items`,
+    removeChecklistItems: (id) => `/manager/checklists/${id}/items`,
+    updateToolStatus: (checklistId, itemId) => `/manager/checklists/${checklistId}/items/${itemId}/status`,
+    updateChecklistBatchStatus: (checklistId) => `/manager/checklists/${checklistId}/items/batch-status`,
+    returnChecklistMaterial: (checklistId, itemId) => `/manager/checklists/${checklistId}/items/${itemId}/return-material`,
+    completeChecklist: (id) => `/manager/checklists/${id}/complete`,
+    undoCompleteChecklist: (id) => `/manager/checklists/${id}/undo-complete`,
+    checklistTemplates: "/manager/checklist-templates",
+
     // Customer Problem Reports & Support Chat
     customerReports: "/manager/customer-reports",
     updateCustomerReport: (id) => `/manager/customer-reports/${id}`,
@@ -269,14 +293,19 @@ export const ADMIN_ASSISTANT_ENDPOINTS = {
     deleteOcularRecommendation: (bookingId, recId) => `/admin-assistant/ocular-inspections/${bookingId}/recommendations/${recId}`,
     submitOcularToCustomer: (bookingId) => `/admin-assistant/ocular-inspections/${bookingId}/submit`,
     checklists: "/admin-assistant/checklists",
+    checklistApprovals: "/admin-assistant/checklist-approvals",
     storeChecklist: "/admin-assistant/checklists",
     updateChecklist: (id) => `/admin-assistant/checklists/${id}`,
+    approveChecklist: (id) => `/admin-assistant/checklists/${id}/approve`,
+    updateChecklistItems: (id) => `/admin-assistant/checklists/${id}/items`,
     removeChecklistItems: (id) => `/admin-assistant/checklists/${id}/items`,
     updateChecklistItemStatus: (checklistId, itemId) => `/admin-assistant/checklists/${checklistId}/items/${itemId}/status`,
     updateToolStatus: (checklistId, itemId) => `/admin-assistant/checklists/${checklistId}/items/${itemId}/status`,
     updateChecklistBatchStatus: (checklistId) => `/admin-assistant/checklists/${checklistId}/items/batch-status`,
     returnChecklistMaterial: (checklistId, itemId) => `/admin-assistant/checklists/${checklistId}/items/${itemId}/return-material`,
     availableCatalog: "/admin-assistant/available-catalog",
+    checklistTemplates: "/admin-assistant/checklist-templates",
+    bookingChecklistTemplates: (bookingId) => `/admin-assistant/bookings/${bookingId}/checklist-templates`,
     spareParts: "/admin-assistant/spare-parts",
     updateSparePart: (id) => `/admin-assistant/spare-parts/${id}`,
     deleteSparePart: (id) => `/admin-assistant/spare-parts/${id}`,
@@ -345,13 +374,24 @@ export const TOOLS_MAN_ENDPOINTS = {
 
     // Tool Checklists Management
     checklists: "/tools-man/checklists",
+    partialApproveChecklist: (id) => `/tools-man/checklists/${id}/partial-approve`,
     approveChecklist: (id) => `/tools-man/checklists/${id}/approve`,
     updateChecklistItems: (id) => `/tools-man/checklists/${id}/items`,
     removeChecklistItems: (id) => `/tools-man/checklists/${id}/items`,
     updateToolStatus: (checklistId, itemId) => `/tools-man/checklists/${checklistId}/items/${itemId}/status`,
     updateChecklistBatchStatus: (checklistId) => `/tools-man/checklists/${checklistId}/items/batch-status`,
     returnChecklistMaterial: (checklistId, itemId) => `/tools-man/checklists/${checklistId}/items/${itemId}/return-material`,
+    partialCompleteChecklist: (id) => `/tools-man/checklists/${id}/partial-complete`,
     completeChecklist: (id) => `/tools-man/checklists/${id}/complete`,
+    undoCompleteChecklist: (id) => `/tools-man/checklists/${id}/undo-complete`,
+
+    // Dynamic Checklist Templates
+    checklistTemplates: "/tools-man/checklist-templates",
+    storeChecklistTemplate: "/tools-man/checklist-templates",
+    updateChecklistTemplate: (id) => `/tools-man/checklist-templates/${id}`,
+    archiveChecklistTemplate: (id) => `/tools-man/checklist-templates/${id}/archive`,
+    restoreChecklistTemplate: (id) => `/tools-man/checklist-templates/${id}/restore`,
+    deleteChecklistTemplate: (id) => `/tools-man/checklist-templates/${id}`,
 
     // Inventory Checkout & Usage Tracking
     checkoutInventory: "/tools-man/inventory/checkout",
@@ -393,6 +433,7 @@ export const TECHNICIAN_ENDPOINTS = {
     updateChecklistBatchStatus: (checklistId) => `/technician/checklists/${checklistId}/items/batch-status`,
     returnChecklistMaterial: (checklistId, itemId) => `/technician/checklists/${checklistId}/items/${itemId}/return-material`,
     availableCatalog: "/technician/available-catalog",
+    bookingChecklistTemplates: (bookingId) => `/technician/bookings/${bookingId}/checklist-templates`,
     announcements: "/technician/announcements",
     performance: "/technician/performance",
 };
@@ -425,6 +466,7 @@ export const HEAD_TECHNICIAN_ENDPOINTS = {
     updateChecklistBatchStatus: (checklistId) => `/head-technician/checklists/${checklistId}/items/batch-status`,
     returnChecklistMaterial: (checklistId, itemId) => `/head-technician/checklists/${checklistId}/items/${itemId}/return-material`,
     availableCatalog: "/head-technician/available-catalog",
+    bookingChecklistTemplates: (bookingId) => `/head-technician/bookings/${bookingId}/checklist-templates`,
     announcements: "/head-technician/announcements",
     performance: "/head-technician/performance",
 };

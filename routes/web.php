@@ -49,6 +49,7 @@ use App\Http\Controllers\Customer\CustomerComplaintController;
 use App\Http\Controllers\Shared\CustomerSupportController;
 use App\Http\Controllers\Shared\ReceiptController;
 use App\Http\Controllers\Shared\TechnicianTeamController;
+use App\Http\Controllers\Shared\ChecklistTemplateController;
 use App\Http\Controllers\Shared\ToolChecklistController;
 use App\Http\Controllers\Shared\LocationAutocompleteController;
 use App\Http\Controllers\HeadTechnician\HeadTechnicianDashboardController;
@@ -157,13 +158,27 @@ Route::prefix('super-admin')
         // ─── Tool Checklists ───
         Route::controller(ToolChecklistController::class)->group(function () {
             Route::get('/checklists', 'toolsManIndex')->name('checklists.index');
+            Route::patch('/checklists/{checklistId}/partial-approve', 'partialApprove')->name('checklists.partial-approve');
             Route::patch('/checklists/{checklistId}/approve', 'approve')->name('checklists.approve');
             Route::patch('/checklists/{checklistId}/items', 'toolsManUpdateItems')->name('checklists.items.update');
             Route::delete('/checklists/{checklistId}/items', 'removeItems')->name('checklists.items.remove');
             Route::patch('/checklists/{checklistId}/items/{itemId}/status', 'updateToolStatus')->name('checklists.items.status');
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
+            Route::post('/checklists/{checklistId}/partial-complete', 'partialComplete')->name('checklists.partial-complete');
             Route::post('/checklists/{checklistId}/complete', 'complete')->name('checklists.complete');
+            Route::post('/checklists/{checklistId}/undo-complete', 'undoComplete')->name('checklists.undo-complete');
+        });
+
+        // ─── Dynamic Checklist Templates ───
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/checklist-templates', 'index')->name('checklist-templates.index');
+            Route::post('/checklist-templates', 'store')->name('checklist-templates.store');
+            Route::put('/checklist-templates/{templateId}', 'update')->name('checklist-templates.update');
+            Route::patch('/checklist-templates/{templateId}/archive', 'archive')->name('checklist-templates.archive');
+            Route::patch('/checklist-templates/{templateId}/restore', 'restore')->name('checklist-templates.restore');
+            Route::delete('/checklist-templates/{templateId}', 'destroy')->name('checklist-templates.destroy');
+            Route::get('/bookings/{bookingId}/checklist-templates', 'matchingForBooking')->name('bookings.checklist-templates');
         });
 
         // ─── Staff & Dynamic Roles & B2B Customer Verification ───
@@ -421,6 +436,24 @@ Route::prefix('manager')
             Route::get('/documents/{docId}/print', 'printDocument')->name('documents.print');
         });
 
+        // ─── Tool Checklists (Stage 2 Review & Final Approval) ───
+        Route::controller(ToolChecklistController::class)->group(function () {
+            Route::get('/checklists', 'toolsManIndex')->name('checklists.index');
+            Route::patch('/checklists/{checklistId}/approve', 'approve')->name('checklists.approve');
+            Route::patch('/checklists/{checklistId}/items', 'toolsManUpdateItems')->name('checklists.items.update');
+            Route::delete('/checklists/{checklistId}/items', 'removeItems')->name('checklists.items.remove');
+            Route::patch('/checklists/{checklistId}/items/{itemId}/status', 'updateToolStatus')->name('checklists.items.status');
+            Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
+            Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
+            Route::post('/checklists/{checklistId}/partial-complete', 'partialComplete')->name('checklists.partial-complete');
+            Route::post('/checklists/{checklistId}/complete', 'complete')->name('checklists.complete');
+            Route::post('/checklists/{checklistId}/undo-complete', 'undoComplete')->name('checklists.undo-complete');
+        });
+
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/checklist-templates', 'index')->name('checklist-templates.index');
+        });
+
         // ─── Customer Problem Reports & Support Chat ───
         Route::controller(CustomerSupportController::class)->group(function () {
             Route::get('/customer-reports', 'staffReportsIndex')->name('customer-reports.index');
@@ -582,13 +615,21 @@ Route::prefix('admin-assistant')
 
         Route::controller(ToolChecklistController::class)->group(function () {
             Route::get('/checklists', 'technicianIndex')->name('checklists.index');
+            Route::get('/checklist-approvals', 'toolsManIndex')->name('checklist-approvals.index');
             Route::post('/checklists', 'store')->name('checklists.store');
             Route::patch('/checklists/{checklistId}', 'update')->name('checklists.update');
+            Route::patch('/checklists/{checklistId}/approve', 'approve')->name('checklists.approve');
+            Route::patch('/checklists/{checklistId}/items', 'toolsManUpdateItems')->name('checklists.items.update');
             Route::delete('/checklists/{checklistId}/items', 'removeItems')->name('checklists.items.remove');
             Route::patch('/checklists/{checklistId}/items/{itemId}/status', 'updateToolStatus')->name('checklists.items.status');
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
             Route::get('/available-catalog', 'availableCatalog')->name('available-catalog');
+        });
+
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/checklist-templates', 'index')->name('checklist-templates.index');
+            Route::get('/bookings/{bookingId}/checklist-templates', 'matchingForBooking')->name('bookings.checklist-templates');
         });
 
         Route::controller(AdminAssistantSparePartController::class)->group(function () {
@@ -684,13 +725,25 @@ Route::prefix('tools-man')
 
         Route::controller(ToolChecklistController::class)->group(function () {
             Route::get('/checklists', 'toolsManIndex')->name('checklists.index');
+            Route::patch('/checklists/{checklistId}/partial-approve', 'partialApprove')->name('checklists.partial-approve');
             Route::patch('/checklists/{checklistId}/approve', 'approve')->name('checklists.approve');
             Route::patch('/checklists/{checklistId}/items', 'toolsManUpdateItems')->name('checklists.items.update');
             Route::delete('/checklists/{checklistId}/items', 'removeItems')->name('checklists.items.remove');
             Route::patch('/checklists/{checklistId}/items/{itemId}/status', 'updateToolStatus')->name('checklists.items.status');
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
+            Route::post('/checklists/{checklistId}/partial-complete', 'partialComplete')->name('checklists.partial-complete');
             Route::post('/checklists/{checklistId}/complete', 'complete')->name('checklists.complete');
+            Route::post('/checklists/{checklistId}/undo-complete', 'undoComplete')->name('checklists.undo-complete');
+        });
+
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/checklist-templates', 'index')->name('checklist-templates.index');
+            Route::post('/checklist-templates', 'store')->name('checklist-templates.store');
+            Route::put('/checklist-templates/{templateId}', 'update')->name('checklist-templates.update');
+            Route::patch('/checklist-templates/{templateId}/archive', 'archive')->name('checklist-templates.archive');
+            Route::patch('/checklist-templates/{templateId}/restore', 'restore')->name('checklist-templates.restore');
+            Route::delete('/checklist-templates/{templateId}', 'destroy')->name('checklist-templates.destroy');
         });
 
         Route::controller(ToolsManAnnouncementController::class)->group(function () {
@@ -733,6 +786,10 @@ Route::prefix('technician')
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
             Route::get('/available-catalog', 'availableCatalog')->name('available-catalog');
+        });
+
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/bookings/{bookingId}/checklist-templates', 'matchingForBooking')->name('bookings.checklist-templates');
         });
 
         Route::controller(TechnicianAnnouncementController::class)->group(function () {
@@ -792,6 +849,10 @@ Route::prefix('head-technician')
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
             Route::get('/available-catalog', 'availableCatalog')->name('available-catalog');
+        });
+
+        Route::controller(ChecklistTemplateController::class)->group(function () {
+            Route::get('/bookings/{bookingId}/checklist-templates', 'matchingForBooking')->name('bookings.checklist-templates');
         });
 
         Route::controller(TechnicianAnnouncementController::class)->group(function () {

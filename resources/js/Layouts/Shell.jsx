@@ -41,6 +41,7 @@ function Shell() {
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [dashboardData, setDashboardData] = useState(null);
     const [dashboardLoading, setDashboardLoading] = useState(true);
+    const [navMeta, setNavMeta] = useState(null);
     const [navNonce, setNavNonce] = useState(0);
 
     useEffect(() => {
@@ -124,7 +125,8 @@ function Shell() {
     }, [refreshDashboardData]);
 
     const onNavigate = useCallback(
-        (page) => {
+        (page, meta = null) => {
+            setNavMeta(meta || null);
             setActivePage(page);
             setNavNonce((n) => n + 1);
 
@@ -239,6 +241,8 @@ function Shell() {
                 onDataChanged={handleDataChanged}
                 endpoints={SUPER_ADMIN_ENDPOINTS}
                 currentUser={currentUser}
+                onNavigate={onNavigate}
+                navMeta={navMeta}
             />
         ),
         acunits: (
@@ -250,6 +254,8 @@ function Shell() {
                 addToast={addToast}
                 endpoints={SUPER_ADMIN_ENDPOINTS}
                 currentUser={currentUser}
+                onNavigate={onNavigate}
+                navMeta={navMeta}
             />
         ),
         announcements: (

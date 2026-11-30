@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
+import ChecklistTemplatesManager from "../../Components/ChecklistTemplatesManager";
 import {
     SUPER_ADMIN_ENDPOINTS,
     TOOLS_MAN_ENDPOINTS,
@@ -8,7 +9,7 @@ import {
     formatDateTime,
 } from "../../utils/superAdmin";
 
-const tabs = ["All", "Pending", "Approved", "Completed", "History"];
+const tabs = ["All", "Pending", "Partially Approved", "Approved", "Partially Completed", "Completed", "History"];
 
 const WrenchIcon = ({ size = 14, color = "currentColor" }) => (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -207,7 +208,15 @@ function QtyStepper({
     );
 }
 
-export default function Checklists({ addToast, onDataChanged, endpoints, currentUser, isToolsMan: propIsToolsMan }) {
+export default function Checklists({
+    addToast,
+    onDataChanged,
+    endpoints,
+    currentUser,
+    isToolsMan: propIsToolsMan,
+    onNavigate,
+    navMeta,
+}) {
     const ep = endpoints || SUPER_ADMIN_ENDPOINTS;
     let authUser = currentUser || null;
     if (!authUser && typeof window !== 'undefined') {
@@ -224,10 +233,20 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
     }
     const roleId = Number(authUser?.role_id ?? 0);
     const isToolsMan = Boolean(propIsToolsMan || roleId === 4 || ep === TOOLS_MAN_ENDPOINTS);
+    const isSuperAdmin = roleId === 1 && !propIsToolsMan;
+    const isManagerOrAdminAssistant = roleId === 2 || roleId === 3;
+    const canManageTemplates = Boolean((isToolsMan || isSuperAdmin) && ep.checklistTemplates);
+    const canPartialApprove = Boolean((isToolsMan || isSuperAdmin) && ep.partialApproveChecklist);
+    const canFinalApprove = Boolean((isManagerOrAdminAssistant || isSuperAdmin) && ep.approveChecklist);
+    const canPartialComplete = Boolean((isToolsMan || isSuperAdmin) && ep.partialCompleteChecklist);
+    const canFinalComplete = Boolean((roleId === 2 || isSuperAdmin) && ep.completeChecklist);
+    const canCreateQuotation = Boolean((isManagerOrAdminAssistant || isSuperAdmin) && typeof onNavigate === "function");
+
+    const [activeSection, setActiveSection] = useState("checklists"); // "checklists" | "templates"
 
     const visibleTabs = useMemo(() => {
         return isToolsMan
-            ? ["All", "Pending", "Approved", "Completed"]
+            ? ["All", "Pending", "Partially Approved", "Approved", "Partially Completed", "Completed"]
             : tabs;
     }, [isToolsMan]);
 
@@ -308,8 +327,16 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
 
     // Selected checklist for the management modal
     const [managingChecklist, setManagingChecklist] = useState(null);
+    const [partialApproving, setPartialApproving] = useState(false);
+    const [confirmPartialApproveOpen, setConfirmPartialApproveOpen] = useState(false);
     const [approving, setApproving] = useState(false);
+    const [confirmFinalApproveOpen, setConfirmFinalApproveOpen] = useState(false);
     const [completing, setCompleting] = useState(false);
+    const [confirmCompleteOpen, setConfirmCompleteOpen] = useState(false);
+    const [partialCompleting, setPartialCompleting] = useState(false);
+    const [confirmPartialCompleteOpen, setConfirmPartialCompleteOpen] = useState(false);
+    const [undoingComplete, setUndoingComplete] = useState(false);
+    const [confirmUndoCompleteOpen, setConfirmUndoCompleteOpen] = useState(false);
     const [updatingStatusId, setUpdatingStatusId] = useState(null);
     const [updatingQtyItemId, setUpdatingQtyItemId] = useState(null);
     const [materialReturnDrafts, setMaterialReturnDrafts] = useState({});
@@ -431,8 +458,9 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
     );
 
     const fetchCatalog = useCallback(async () => {
+        const catalogUrl = ep.inventoryEnhanced || ep.inventory;
+        if (!catalogUrl) return;
         try {
-            const catalogUrl = ep.inventoryEnhanced || ep.inventory;
             const { data } = await window.axios.get(catalogUrl);
             setCatalog(Array.isArray(data?.data) ? data.data : []);
         } catch {
@@ -444,6 +472,17 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
         fetchChecklists();
         fetchCatalog();
     }, [fetchChecklists, fetchCatalog]);
+
+    // Auto-open a specific checklist if returning from Quotation creation
+    useEffect(() => {
+        const targetId = Number(navMeta?.openChecklistId || 0);
+        if (!targetId || checklists.length === 0) return;
+        const found = checklists.find((c) => Number(c.checklist_id) === targetId);
+        if (found) {
+            setActiveSection("checklists");
+            setManagingChecklist(found);
+        }
+    }, [navMeta, checklists]);
 
     // Compute quick-access recent items (tracked IDs supplemented by most recent dispatches)
     const recentChecklists = useMemo(() => {
@@ -491,8 +530,20 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
 
         if (tab === "Pending") {
             result = result.filter((c) => c.status === "Pending");
+        } else if (tab === "Partially Approved") {
+            result = result.filter(
+                (c) =>
+                    c.status === "Partially Approved" ||
+                    c.status === "partially_approved",
+            );
         } else if (tab === "Approved") {
             result = result.filter((c) => c.status === "Approved");
+        } else if (tab === "Partially Completed") {
+            result = result.filter(
+                (c) =>
+                    c.status === "Partially Completed" ||
+                    c.status === "partially_completed",
+            );
         } else if (tab === "Completed") {
             result = result.filter((c) => c.status === "Completed");
         } else if (tab === "History") {
@@ -582,17 +633,46 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
         return result;
     }, [checklists, tab, searchQuery]);
 
-    // Handle Approve Checklist & Dispatch Booking
+    // Stage 1: Tools Man Partially Approves Checklist
+    const handlePartialApproveChecklist = async (checklistId) => {
+        if (partialApproving || !ep.partialApproveChecklist) return;
+        setPartialApproving(true);
+        try {
+            const url = ep.partialApproveChecklist(checklistId);
+            const { data } = await window.axios.patch(url);
+            addToast(
+                data?.message ||
+                    "Checklist partially approved and forwarded for quotation.",
+            );
+            setConfirmPartialApproveOpen(false);
+            if (data?.data) {
+                setManagingChecklist(data.data);
+            }
+            await fetchCatalog();
+            await fetchChecklists(false);
+            onDataChanged?.();
+        } catch (error) {
+            addToast(
+                extractErrorMessage(error, "Unable to partially approve checklist."),
+                "error",
+            );
+        } finally {
+            setPartialApproving(false);
+        }
+    };
+
+    // Stage 2: Manager / Admin Assistant Final Approves Checklist & Transitions Booking to In-Progress
     const handleApproveChecklist = async (checklistId) => {
-        if (approving) return;
+        if (approving || !ep.approveChecklist) return;
         setApproving(true);
         try {
             const url = ep.approveChecklist(checklistId);
             const { data } = await window.axios.patch(url);
             addToast(
                 data?.message ||
-                    "Checklist approved! Tools marked as assigned and booking dispatched.",
+                    "Checklist approved! Booking status updated to In-Progress.",
             );
+            setConfirmFinalApproveOpen(false);
             if (data?.data) {
                 setManagingChecklist(data.data);
             }
@@ -607,6 +687,18 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
         } finally {
             setApproving(false);
         }
+    };
+
+    // Navigate to existing Quotation form pre-filled with this checklist's items
+    const handleCreateQuotationForChecklist = (checklist) => {
+        if (!checklist || typeof onNavigate !== "function") return;
+        setManagingChecklist(null);
+        onNavigate("documents", {
+            createQuotationFromChecklist: checklist,
+            returnToPage: "checklists",
+            returnChecklistId: checklist.checklist_id,
+            requestToken: Date.now(),
+        });
     };
 
     // Handle Tool Status Change (assigned, returned, damaged, lost)
@@ -926,7 +1018,48 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
         }
     };
 
-    // Handle Declare Checklist Complete
+    // Stage 1 Completion: Tools Man Partially Completes Checklist after tool returns
+    const handlePartialCompleteChecklist = async (checklistId) => {
+        if (partialCompleting || !ep.partialCompleteChecklist) return;
+
+        if (managingChecklist) {
+            const unresolved = managingChecklist.items?.filter(
+                (i) => (i.item_type || "").toLowerCase() === "tool" && i.status === "assigned",
+            );
+            if (unresolved && unresolved.length > 0) {
+                addToast(
+                    `Cannot partially complete: ${unresolved.length} tool(s) are still in "assigned" status.`,
+                    "error",
+                );
+                return;
+            }
+        }
+
+        setPartialCompleting(true);
+        try {
+            const url = ep.partialCompleteChecklist(checklistId);
+            const { data } = await window.axios.post(url);
+            addToast(
+                data?.message || "Checklist partially completed and forwarded to Manager.",
+            );
+            setConfirmPartialCompleteOpen(false);
+            if (data?.data) {
+                setManagingChecklist(data.data);
+            }
+            await fetchCatalog();
+            await fetchChecklists(false);
+            onDataChanged?.();
+        } catch (error) {
+            addToast(
+                extractErrorMessage(error, "Unable to partially complete checklist."),
+                "error",
+            );
+        } finally {
+            setPartialCompleting(false);
+        }
+    };
+
+    // Stage 2 Completion: Manager Declares Checklist Fully Complete
     const handleCompleteChecklist = async (checklistId) => {
         if (completing) return;
 
@@ -951,7 +1084,12 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
             addToast(
                 data?.message || "Checklist declared complete successfully!",
             );
-            setManagingChecklist(null);
+            setConfirmCompleteOpen(false);
+            if (data?.data) {
+                setManagingChecklist(data.data);
+            } else {
+                setManagingChecklist(null);
+            }
             await fetchCatalog();
             await fetchChecklists(false);
             onDataChanged?.();
@@ -962,6 +1100,33 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
             );
         } finally {
             setCompleting(false);
+        }
+    };
+
+    // Handle Undo Completed Checklist -> Reverts to Approved
+    const handleUndoCompleteChecklist = async (checklistId) => {
+        if (undoingComplete || !ep.undoCompleteChecklist) return;
+        setUndoingComplete(true);
+        try {
+            const url = ep.undoCompleteChecklist(checklistId);
+            const { data } = await window.axios.post(url);
+            addToast(
+                data?.message || "Checklist completion undone. Status reverted to Approved.",
+            );
+            setConfirmUndoCompleteOpen(false);
+            if (data?.data) {
+                setManagingChecklist(data.data);
+            }
+            await fetchCatalog();
+            await fetchChecklists(false);
+            onDataChanged?.();
+        } catch (error) {
+            addToast(
+                extractErrorMessage(error, "Unable to undo checklist completion."),
+                "error",
+            );
+        } finally {
+            setUndoingComplete(false);
         }
     };
 
@@ -979,53 +1144,83 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
             <div className="page-header">
                 <div>
                     <h1 className="page-title font-display">
-                        Checklists & Tool Dispatches
+                        {isManagerOrAdminAssistant
+                            ? "Checklist Approvals"
+                            : "Checklists & Tool Dispatches"}
                     </h1>
                     <p className="page-subtitle">
-                        Review technician tool requests, approve & issue equipment, track custody statuses, and complete checklists
+                        {isManagerOrAdminAssistant
+                            ? "Review partially approved checklists, prepare quotations, and grant final approval."
+                            : "Manage checklist templates, review requests, and track tool custody."}
                     </p>
                 </div>
-                <div>
-                    <button
-                        className="btn-secondary"
-                        onClick={() => fetchChecklists()}
-                    >
-                        Refresh
-                    </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    {canManageTemplates && (
+                        <div
+                            style={{
+                                display: "inline-flex",
+                                padding: 3,
+                                borderRadius: 9,
+                                background: "#F1F5F9",
+                                border: "1px solid #E2E8F0",
+                            }}
+                        >
+                            {[
+                                { id: "checklists", label: "Checklists" },
+                                { id: "templates", label: "Checklist Templates" },
+                            ].map((sec) => {
+                                const active = activeSection === sec.id;
+                                return (
+                                    <button
+                                        key={sec.id}
+                                        type="button"
+                                        onClick={() => setActiveSection(sec.id)}
+                                        style={{
+                                            padding: "6px 12px",
+                                            borderRadius: 7,
+                                            border: "none",
+                                            background: active ? "#2563EB" : "transparent",
+                                            color: active ? "#FFFFFF" : "#475569",
+                                            fontSize: 12.5,
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        {sec.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                    {activeSection === "checklists" && (
+                        <button
+                            className="btn-secondary"
+                            onClick={() => fetchChecklists()}
+                        >
+                            Refresh
+                        </button>
+                    )}
                 </div>
             </div>
 
+            {activeSection === "templates" && canManageTemplates ? (
+                <ChecklistTemplatesManager
+                    endpoints={ep}
+                    addToast={addToast}
+                    canEdit={isToolsMan || isSuperAdmin}
+                    onDataChanged={onDataChanged}
+                />
+            ) : (
+            <>
             {/* Metrics Row */}
             <div
                 style={{
                     display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
                     gap: 14,
                     marginBottom: 20,
                 }}
             >
-                <div className="card" style={{ padding: 16 }}>
-                    <span
-                        style={{
-                            fontSize: 11,
-                            color: "#6B7280",
-                            fontWeight: 600,
-                            textTransform: "uppercase",
-                        }}
-                    >
-                        Total Checklists
-                    </span>
-                    <div
-                        style={{
-                            fontSize: 24,
-                            fontWeight: 700,
-                            color: "#1E2F5F",
-                            marginTop: 4,
-                        }}
-                    >
-                        {checklists.length}
-                    </div>
-                </div>
                 <div className="card" style={{ padding: 16 }}>
                     <span
                         style={{
@@ -1060,7 +1255,35 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                             textTransform: "uppercase",
                         }}
                     >
-                        Active Dispatched
+                        Partially Approved
+                    </span>
+                    <div
+                        style={{
+                            fontSize: 24,
+                            fontWeight: 700,
+                            color: "#4F46E5",
+                            marginTop: 4,
+                        }}
+                    >
+                        {
+                            checklists.filter(
+                                (c) =>
+                                    c.status === "Partially Approved" ||
+                                    c.status === "partially_approved",
+                            ).length
+                        }
+                    </div>
+                </div>
+                <div className="card" style={{ padding: 16 }}>
+                    <span
+                        style={{
+                            fontSize: 11,
+                            color: "#6B7280",
+                            fontWeight: 600,
+                            textTransform: "uppercase",
+                        }}
+                    >
+                        Approved (In-Progress)
                     </span>
                     <div
                         style={{
@@ -1073,6 +1296,34 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                         {
                             checklists.filter((c) => c.status === "Approved")
                                 .length
+                        }
+                    </div>
+                </div>
+                <div className="card" style={{ padding: 16 }}>
+                    <span
+                        style={{
+                            fontSize: 11,
+                            color: "#6B7280",
+                            fontWeight: 600,
+                            textTransform: "uppercase",
+                        }}
+                    >
+                        Partially Completed
+                    </span>
+                    <div
+                        style={{
+                            fontSize: 24,
+                            fontWeight: 700,
+                            color: "#0F766E",
+                            marginTop: 4,
+                        }}
+                    >
+                        {
+                            checklists.filter(
+                                (c) =>
+                                    c.status === "Partially Completed" ||
+                                    c.status === "partially_completed",
+                            ).length
                         }
                     </div>
                 </div>
@@ -1484,6 +1735,21 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                                                     <WrenchIcon size={12} color="#64748B" />
                                                     <span>{cl.service_name || cl.booking?.service_name || "Aircon Service"}</span>
                                                 </div>
+                                                <div style={{ marginTop: 4 }}>
+                                                    <span
+                                                        style={{
+                                                            display: "inline-block",
+                                                            fontSize: 10.5,
+                                                            fontWeight: 600,
+                                                            padding: "1px 7px",
+                                                            borderRadius: 999,
+                                                            background: cl.template_name ? "#EFF6FF" : "#F1F5F9",
+                                                            color: cl.template_name ? "#1D4ED8" : "#64748B",
+                                                        }}
+                                                    >
+                                                        {cl.template_name ? `Template: ${cl.template_name}` : "Custom"}
+                                                    </span>
+                                                </div>
                                             </td>
                                             <td
                                                 style={{
@@ -1562,6 +1828,25 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                                                 <StatusBadge
                                                     status={cl.status}
                                                 />
+                                                {cl.status === "Partially Approved" && !cl.is_ocular_inspection && (
+                                                    <div style={{ marginTop: 4 }}>
+                                                        <span
+                                                            style={{
+                                                                display: "inline-block",
+                                                                fontSize: 10.5,
+                                                                fontWeight: 600,
+                                                                padding: "1px 7px",
+                                                                borderRadius: 999,
+                                                                background: cl.has_quotation ? "#DCFCE7" : "#FEF3C7",
+                                                                color: cl.has_quotation ? "#15803D" : "#B45309",
+                                                            }}
+                                                        >
+                                                            {cl.has_quotation
+                                                                ? `Quoted (${cl.quotation?.document_number || "Ready"})`
+                                                                : "Quotation Required"}
+                                                        </span>
+                                                    </div>
+                                                )}
                                             </td>
                                             <td
                                                 style={{
@@ -1607,7 +1892,15 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                                                         }
                                                     >
                                                         <WrenchIcon size={12} color="#FFFFFF" />
-                                                        <span>Inspect & Manage</span>
+                                                        <span>
+                                                            {cl.status === "Partially Approved" && canFinalApprove
+                                                                ? cl.has_quotation || cl.is_ocular_inspection
+                                                                    ? "Review & Approve"
+                                                                    : "Quote & Approve"
+                                                                : cl.status === "Partially Completed" && canFinalComplete
+                                                                  ? "Review & Complete"
+                                                                  : "Inspect & Manage"}
+                                                        </span>
                                                     </button>
                                                 </div>
                                             </td>
@@ -1619,6 +1912,8 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                     </div>
                 )}
             </div>
+            </>
+            )}
 
             {/* Inspect & Manage Checklist Modal */}
             <Modal
@@ -1710,128 +2005,299 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                         </div>
 
                         {/* Status & Approval Banner */}
-                        <div
-                            style={{
-                                background:
-                                    managingChecklist.status === "Approved"
-                                        ? "#EFF6FF"
-                                        : managingChecklist.status ===
-                                            "Completed"
-                                          ? "#ECFDF5"
-                                          : "#FFFBEB",
-                                border: `1px solid ${
-                                    managingChecklist.status === "Approved"
-                                        ? "#BFDBFE"
-                                        : managingChecklist.status ===
-                                            "Completed"
-                                          ? "#A7F3D0"
-                                          : "#FDE68A"
-                                }`,
-                                borderRadius: 10,
-                                padding: "12px 16px",
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "center",
-                                flexWrap: "wrap",
-                                gap: 12,
-                            }}
-                        >
-                            <div>
+                        {(() => {
+                            const clStatus = managingChecklist.status;
+                            const isPendingStatus = clStatus === "Pending";
+                            const isPartialStatus =
+                                clStatus === "Partially Approved" ||
+                                clStatus === "partially_approved";
+                            const isApprovedStatus = clStatus === "Approved";
+                            const isPartialCompleteStatus =
+                                clStatus === "Partially Completed" ||
+                                clStatus === "partially_completed";
+                            const isCompletedStatus = clStatus === "Completed";
+                            const canApproveNow =
+                                managingChecklist.has_quotation ||
+                                managingChecklist.is_ocular_inspection;
+
+                            const bannerBg = isApprovedStatus
+                                ? "#EFF6FF"
+                                : isPartialStatus
+                                  ? "#EEF2FF"
+                                  : isPartialCompleteStatus
+                                    ? "#F0FDFA"
+                                    : isCompletedStatus
+                                      ? "#ECFDF5"
+                                      : "#FFFBEB";
+                            const bannerBorder = isApprovedStatus
+                                ? "#BFDBFE"
+                                : isPartialStatus
+                                  ? "#C7D2FE"
+                                  : isPartialCompleteStatus
+                                    ? "#99F6E4"
+                                    : isCompletedStatus
+                                      ? "#A7F3D0"
+                                      : "#FDE68A";
+
+                            return (
                                 <div
                                     style={{
+                                        background: bannerBg,
+                                        border: `1px solid ${bannerBorder}`,
+                                        borderRadius: 10,
+                                        padding: "12px 16px",
                                         display: "flex",
-                                        alignItems: "center",
-                                        gap: 8,
+                                        flexDirection: "column",
+                                        gap: 10,
                                     }}
                                 >
-                                    <span
+                                    <div
                                         style={{
-                                            fontWeight: 700,
-                                            color: "#1E2F5F",
-                                            fontSize: 14,
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center",
+                                            flexWrap: "wrap",
+                                            gap: 12,
                                         }}
                                     >
-                                        Checklist: {managingChecklist.status}
-                                    </span>
+                                        <div>
+                                            <div
+                                                style={{
+                                                    display: "flex",
+                                                    alignItems: "center",
+                                                    gap: 8,
+                                                    flexWrap: "wrap",
+                                                }}
+                                            >
+                                                <StatusBadge status={clStatus} />
+                                                <span
+                                                    style={{
+                                                        fontSize: 12,
+                                                        fontWeight: 600,
+                                                        color: "#475569",
+                                                    }}
+                                                >
+                                                    {managingChecklist.template_name
+                                                        ? `Template: ${managingChecklist.template_name}`
+                                                        : "Custom Checklist"}
+                                                </span>
+                                            </div>
+                                            <span
+                                                style={{
+                                                    fontSize: 12,
+                                                    color: "#4B5563",
+                                                    marginTop: 4,
+                                                    display: "block",
+                                                }}
+                                            >
+                                                {isPendingStatus
+                                                    ? canPartialApprove
+                                                        ? "Stage 1: Verify requested items and partially approve for quotation."
+                                                        : "Awaiting Tools Man partial approval."
+                                                    : isPartialStatus
+                                                      ? canFinalApprove
+                                                          ? managingChecklist.has_quotation
+                                                              ? `Quotation ${managingChecklist.quotation?.document_number || ""} linked. Ready for final approval.`
+                                                              : managingChecklist.is_ocular_inspection
+                                                                ? "Ocular inspection checklist ready for final approval."
+                                                                : "Create a quotation before final approval."
+                                                          : `Partially approved${managingChecklist.partially_approved_by_name ? ` by ${managingChecklist.partially_approved_by_name}` : ""}. Awaiting Manager / Admin Assistant quotation & final approval.`
+                                                      : isApprovedStatus
+                                                        ? canPartialComplete
+                                                            ? "Booking is In-Progress. Verify returned tools & materials, then partially complete for Manager review."
+                                                            : "Booking is In-Progress. Awaiting Tools Man return verification."
+                                                        : isPartialCompleteStatus
+                                                          ? canFinalComplete
+                                                              ? `Partially completed${managingChecklist.partially_completed_by_name ? ` by ${managingChecklist.partially_completed_by_name}` : ""}. Review returns and declare fully complete.`
+                                                              : `Partially completed${managingChecklist.partially_completed_by_name ? ` by ${managingChecklist.partially_completed_by_name}` : ""}. Awaiting Manager final completion.`
+                                                          : "Checklist completed."}
+                                            </span>
+                                        </div>
+
+                                        {/* Stage 1: Tools Man / Super Admin Partially Approve button */}
+                                        {isPendingStatus && canPartialApprove && (
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                style={{
+                                                    background: "#4F46E5",
+                                                    borderColor: "#4338CA",
+                                                    padding: "8px 16px",
+                                                    fontSize: 13,
+                                                    fontWeight: 700,
+                                                }}
+                                                disabled={partialApproving}
+                                                onClick={() => setConfirmPartialApproveOpen(true)}
+                                            >
+                                                {partialApproving ? "Updating..." : "Partially Approve"}
+                                            </button>
+                                        )}
+
+                                        {/* Stage 2: Manager / Admin Assistant / Super Admin Actions */}
+                                        {isPartialStatus && canFinalApprove && (
+                                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                                {!managingChecklist.is_ocular_inspection && canCreateQuotation && (
+                                                    <button
+                                                        type="button"
+                                                        className={managingChecklist.has_quotation ? "btn-secondary" : "btn-primary"}
+                                                        style={{
+                                                            padding: "8px 14px",
+                                                            fontSize: 12.5,
+                                                            fontWeight: 700,
+                                                        }}
+                                                        onClick={() => handleCreateQuotationForChecklist(managingChecklist)}
+                                                    >
+                                                        {managingChecklist.has_quotation
+                                                            ? "New Quotation"
+                                                            : "Create Quotation"}
+                                                    </button>
+                                                )}
+
+                                                {managingChecklist.has_quotation && ep.printDocument && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn-secondary"
+                                                        style={{ padding: "8px 12px", fontSize: 12.5 }}
+                                                        onClick={() =>
+                                                            window.open(
+                                                                ep.printDocument(managingChecklist.quotation.doc_id),
+                                                                "_blank",
+                                                            )
+                                                        }
+                                                    >
+                                                        Print Quotation
+                                                    </button>
+                                                )}
+
+                                                <button
+                                                    type="button"
+                                                    className="btn-primary"
+                                                    style={{
+                                                        background: canApproveNow ? "#16A34A" : "#9CA3AF",
+                                                        borderColor: canApproveNow ? "#15803D" : "#9CA3AF",
+                                                        cursor: canApproveNow ? "pointer" : "not-allowed",
+                                                        padding: "8px 16px",
+                                                        fontSize: 13,
+                                                        fontWeight: 700,
+                                                    }}
+                                                    disabled={approving || !canApproveNow}
+                                                    title={
+                                                        canApproveNow
+                                                            ? "Final approve checklist and move booking to In-Progress"
+                                                            : "Create quotation first"
+                                                    }
+                                                    onClick={() => setConfirmFinalApproveOpen(true)}
+                                                >
+                                                    {approving ? "Approving..." : "Approve"}
+                                                </button>
+                                            </div>
+                                        )}
+
+                                        {/* Stage 1 Completion: Tools Man / Super Admin Partially Complete Button for Approved */}
+                                        {isApprovedStatus && canPartialComplete && (
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                style={{
+                                                    background:
+                                                        unresolvedToolsCount === 0
+                                                            ? "#0F766E"
+                                                            : "#9CA3AF",
+                                                    borderColor:
+                                                        unresolvedToolsCount === 0
+                                                            ? "#0D9488"
+                                                            : "#9CA3AF",
+                                                    cursor:
+                                                        unresolvedToolsCount === 0
+                                                            ? "pointer"
+                                                            : "not-allowed",
+                                                    padding: "8px 16px",
+                                                    fontSize: 13,
+                                                    fontWeight: 700,
+                                                }}
+                                                disabled={
+                                                    partialCompleting || unresolvedToolsCount > 0
+                                                }
+                                                onClick={() => setConfirmPartialCompleteOpen(true)}
+                                                title={
+                                                    unresolvedToolsCount > 0
+                                                        ? `Cannot partially complete: ${unresolvedToolsCount} tool(s) still in 'assigned' status.`
+                                                        : "Partially complete checklist for Manager review"
+                                                }
+                                            >
+                                                {partialCompleting
+                                                    ? "Updating..."
+                                                    : "Partially Complete"}
+                                            </button>
+                                        )}
+
+                                        {/* Stage 2 Completion: Manager / Super Admin Final Complete for Partially Completed */}
+                                        {isPartialCompleteStatus && canFinalComplete && (
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                style={{
+                                                    background:
+                                                        unresolvedToolsCount === 0
+                                                            ? "#16A34A"
+                                                            : "#9CA3AF",
+                                                    borderColor:
+                                                        unresolvedToolsCount === 0
+                                                            ? "#15803D"
+                                                            : "#9CA3AF",
+                                                    cursor:
+                                                        unresolvedToolsCount === 0
+                                                            ? "pointer"
+                                                            : "not-allowed",
+                                                    padding: "8px 16px",
+                                                    fontSize: 13,
+                                                    fontWeight: 700,
+                                                }}
+                                                disabled={
+                                                    completing || unresolvedToolsCount > 0
+                                                }
+                                                onClick={() => setConfirmCompleteOpen(true)}
+                                                title="Declare checklist fully completed"
+                                            >
+                                                {completing
+                                                    ? "Completing..."
+                                                    : "Complete Checklist"}
+                                            </button>
+                                        )}
+
+                                        {/* Undo Completion Button for Completed (Manager / Super Admin) */}
+                                        {isCompletedStatus && canFinalComplete && ep.undoCompleteChecklist && (() => {
+                                            const bStatus = managingChecklist.booking?.booking_status || "";
+                                            const bookingClosed = ["Completed", "Cancelled"].includes(bStatus);
+                                            return (
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    style={{
+                                                        padding: "7px 14px",
+                                                        fontSize: 12.5,
+                                                        fontWeight: 700,
+                                                        color: bookingClosed ? "#94A3B8" : "#B45309",
+                                                        borderColor: bookingClosed ? "#E2E8F0" : "#FCD34D",
+                                                        background: bookingClosed ? "#F8FAFC" : "#FFFBEB",
+                                                        cursor: bookingClosed ? "not-allowed" : "pointer",
+                                                    }}
+                                                    disabled={undoingComplete || bookingClosed}
+                                                    title={
+                                                        bookingClosed
+                                                            ? `Cannot undo: Booking #${managingChecklist.booking_id} is already ${bStatus}.`
+                                                            : "Revert checklist back to Partially Completed"
+                                                    }
+                                                    onClick={() => setConfirmUndoCompleteOpen(true)}
+                                                >
+                                                    {undoingComplete ? "Undoing..." : "Undo"}
+                                                </button>
+                                            );
+                                        })()}
+                                    </div>
                                 </div>
-                                <span
-                                    style={{
-                                        fontSize: 12,
-                                        color: "#4B5563",
-                                        marginTop: 2,
-                                        display: "block",
-                                    }}
-                                >
-                                    {managingChecklist.status === "Pending"
-                                        ? "Approving issues the requested items and updates booking status to In-Progress."
-                                        : managingChecklist.status ===
-                                            "Approved"
-                                          ? "Booking is In-Progress. Mark all tools as returned, damaged, or lost before completing."
-                                          : "Checklist completed."}
-                                </span>
-                            </div>
-
-                            {/* Approve button for Pending */}
-                            {managingChecklist.status === "Pending" && (
-                                <button
-                                    className="btn-primary"
-                                    style={{
-                                        background: "#16A34A",
-                                        borderColor: "#15803D",
-                                        padding: "8px 16px",
-                                        fontSize: 13,
-                                        fontWeight: 700,
-                                    }}
-                                    disabled={approving}
-                                    onClick={() =>
-                                        handleApproveChecklist(
-                                            managingChecklist.checklist_id,
-                                        )
-                                    }
-                                >
-                                    {approving
-                                        ? "Approving..."
-                                        : "Approve Checklist"}
-                                </button>
-                            )}
-
-                            {/* Declare Complete Button for Approved */}
-                            {managingChecklist.status === "Approved" && (
-                                <button
-                                    className="btn-primary"
-                                    style={{
-                                        background:
-                                            unresolvedToolsCount === 0
-                                                ? "#16A34A"
-                                                : "#9CA3AF",
-                                        cursor:
-                                            unresolvedToolsCount === 0
-                                                ? "pointer"
-                                                : "not-allowed",
-                                        padding: "8px 16px",
-                                        fontSize: 13,
-                                        fontWeight: 700,
-                                    }}
-                                    disabled={
-                                        completing || unresolvedToolsCount > 0
-                                    }
-                                    onClick={() =>
-                                        handleCompleteChecklist(
-                                            managingChecklist.checklist_id,
-                                        )
-                                    }
-                                    title={
-                                        unresolvedToolsCount > 0
-                                            ? `Cannot complete: ${unresolvedToolsCount} tool(s) still in 'assigned' status.`
-                                            : "Declare checklist completed"
-                                    }
-                                >
-                                    {completing
-                                        ? "Completing..."
-                                        : "Complete Checklist"}
-                                </button>
-                            )}
-                        </div>
+                            );
+                        })()}
 
                         {/* Unresolved Tools Warning Pill */}
                         {managingChecklist.status === "Approved" &&
@@ -2827,6 +3293,144 @@ export default function Checklists({ addToast, onDataChanged, endpoints, current
                 onConfirm={handleConfirmRemoveSelected}
                 onCancel={() => setConfirmRemoveModalOpen(false)}
             />
+
+            {/* Stage 1 Confirmation Modal: Tools Man Partial Approval */}
+            <Modal
+                open={confirmPartialApproveOpen}
+                title="Confirm Partial Approval"
+                message={`Partially approve Checklist #${managingChecklist?.checklist_id} for Booking #${managingChecklist?.booking_id}?`}
+                confirmLabel={partialApproving ? "Approving..." : "Partially Approve"}
+                cancelLabel="Cancel"
+                confirmDisabled={partialApproving}
+                maxWidth={480}
+                onConfirm={() =>
+                    managingChecklist &&
+                    handlePartialApproveChecklist(managingChecklist.checklist_id)
+                }
+                onCancel={() => !partialApproving && setConfirmPartialApproveOpen(false)}
+            >
+                {managingChecklist && (
+                    <div style={{ fontSize: 12.5, color: "#334155", display: "flex", flexDirection: "column", gap: 8 }}>
+                        <div style={{ padding: "8px 12px", background: "#EEF2FF", border: "1px solid #C7D2FE", borderRadius: 8, color: "#3730A3" }}>
+                            Checklist will move to <strong>Partially Approved</strong> for Manager / Admin Assistant quotation &amp; final approval. Booking status will remain <strong>{managingChecklist.booking?.booking_status || "Approved"}</strong>.
+                        </div>
+                        <div style={{ fontSize: 12, color: "#64748B" }}>
+                            Items reviewed: <strong>{managingChecklist.items?.length || 0}</strong> ({managingChecklist.client_name} · {managingChecklist.service_name})
+                        </div>
+                    </div>
+                )}
+            </Modal>
+
+            {/* Stage 2 Confirmation Modal: Manager / Admin Assistant Final Approval */}
+            <Modal
+                open={confirmFinalApproveOpen}
+                title="Confirm Final Approval"
+                message={`Approve Checklist #${managingChecklist?.checklist_id} and start Booking #${managingChecklist?.booking_id}?`}
+                confirmLabel={approving ? "Approving..." : "Approve & Set In-Progress"}
+                cancelLabel="Cancel"
+                confirmDisabled={approving}
+                maxWidth={480}
+                onConfirm={() =>
+                    managingChecklist &&
+                    handleApproveChecklist(managingChecklist.checklist_id)
+                }
+                onCancel={() => !approving && setConfirmFinalApproveOpen(false)}
+            >
+                {managingChecklist && (
+                    <div style={{ fontSize: 12.5, color: "#334155", display: "flex", flexDirection: "column", gap: 8 }}>
+                        <div style={{ padding: "8px 12px", background: "#ECFDF5", border: "1px solid #A7F3D0", borderRadius: 8, color: "#065F46" }}>
+                            Final approval will issue the {managingChecklist.items?.length || 0} requested item(s) from worker inventory and set Booking #{managingChecklist.booking_id} status to <strong>In-Progress</strong>.
+                        </div>
+                        {managingChecklist.quotation && (
+                            <div style={{ fontSize: 12, color: "#475569" }}>
+                                Linked Quotation: <strong>{managingChecklist.quotation.document_number}</strong>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </Modal>
+
+            {/* Stage 1 Completion Confirmation Modal: Tools Man Partially Complete */}
+            <Modal
+                open={confirmPartialCompleteOpen}
+                title="Confirm Partial Completion"
+                message={`Partially complete Checklist #${managingChecklist?.checklist_id} for Booking #${managingChecklist?.booking_id}?`}
+                confirmLabel={partialCompleting ? "Updating..." : "Partially Complete"}
+                cancelLabel="Cancel"
+                confirmDisabled={partialCompleting || unresolvedToolsCount > 0}
+                maxWidth={460}
+                onConfirm={() =>
+                    managingChecklist &&
+                    handlePartialCompleteChecklist(managingChecklist.checklist_id)
+                }
+                onCancel={() => !partialCompleting && setConfirmPartialCompleteOpen(false)}
+            >
+                {managingChecklist && (
+                    <div style={{ fontSize: 12.5, color: "#334155" }}>
+                        <div style={{ padding: "8px 12px", background: "#F0FDFA", border: "1px solid #99F6E4", borderRadius: 8, color: "#0F766E" }}>
+                            Checklist #{managingChecklist.checklist_id} will move to <strong>Partially Completed</strong> and be forwarded to the Manager for final completion.
+                        </div>
+                    </div>
+                )}
+            </Modal>
+
+            {/* Stage 2 Completion Confirmation Modal: Manager Final Complete */}
+            <Modal
+                open={confirmCompleteOpen}
+                title="Confirm Complete Checklist"
+                message={`Mark Checklist #${managingChecklist?.checklist_id} for Booking #${managingChecklist?.booking_id} as fully completed?`}
+                confirmLabel={completing ? "Completing..." : "Complete Checklist"}
+                cancelLabel="Cancel"
+                confirmDisabled={completing || unresolvedToolsCount > 0}
+                maxWidth={460}
+                onConfirm={() =>
+                    managingChecklist &&
+                    handleCompleteChecklist(managingChecklist.checklist_id)
+                }
+                onCancel={() => !completing && setConfirmCompleteOpen(false)}
+            >
+                {managingChecklist && (
+                    <div style={{ fontSize: 12.5, color: "#334155" }}>
+                        <div style={{ padding: "8px 12px", background: "#ECFDF5", border: "1px solid #A7F3D0", borderRadius: 8, color: "#065F46" }}>
+                            All returned tools and materials on Checklist #{managingChecklist.checklist_id} are verified. Confirming will finalize this checklist as <strong>Completed</strong>.
+                        </div>
+                    </div>
+                )}
+            </Modal>
+
+            {/* Confirmation Modal: Undo Checklist Completion */}
+            <Modal
+                open={confirmUndoCompleteOpen}
+                title={
+                    managingChecklist?.status === "Partially Completed"
+                        ? "Undo Partial Completion"
+                        : "Undo Checklist Completion"
+                }
+                message={
+                    managingChecklist?.status === "Partially Completed"
+                        ? `Revert Checklist #${managingChecklist?.checklist_id} back to Approved status?`
+                        : `Revert Checklist #${managingChecklist?.checklist_id} back to Partially Completed status?`
+                }
+                confirmLabel={undoingComplete ? "Undoing..." : "Confirm Undo"}
+                cancelLabel="Cancel"
+                confirmDisabled={undoingComplete}
+                maxWidth={460}
+                onConfirm={() =>
+                    managingChecklist &&
+                    handleUndoCompleteChecklist(managingChecklist.checklist_id)
+                }
+                onCancel={() => !undoingComplete && setConfirmUndoCompleteOpen(false)}
+            >
+                {managingChecklist && (
+                    <div style={{ fontSize: 12.5, color: "#334155" }}>
+                        <div style={{ padding: "8px 12px", background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 8, color: "#92400E" }}>
+                            {managingChecklist.status === "Partially Completed"
+                                ? `Checklist #${managingChecklist.checklist_id} will return to Approved so tool custody or material returns can be updated.`
+                                : `Checklist #${managingChecklist.checklist_id} will return to Partially Completed for review.`}
+                        </div>
+                    </div>
+                )}
+            </Modal>
         </div>
     );
 }

@@ -210,6 +210,9 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
     const [selectedItemsMap, setSelectedItemsMap] = useState({});
     const [catalogSearch, setCatalogSearch] = useState("");
     const [activeCategoryTab, setActiveCategoryTab] = useState("hand_tools"); // 'hand_tools' | 'power_tools' | 'materials'
+    const [matchingTemplates, setMatchingTemplates] = useState([]);
+    const [templatesLoading, setTemplatesLoading] = useState(false);
+    const [selectedTemplateId, setSelectedTemplateId] = useState(null); // null = Custom Checklist
 
     // Review Modal State (Pop-up before submitting)
     const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -296,7 +299,13 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         return bookings;
     }, [bookings, tab]);
 
+    const selectedTemplateObj = useMemo(
+        () => matchingTemplates.find((t) => Number(t.id) === Number(selectedTemplateId)) || null,
+        [matchingTemplates, selectedTemplateId]
+    );
+
     // Categorize worker inventory items into Hand Tools, Power Tools, and Materials
+    // When a Tools Man template is selected, filter strictly to the template's allowed items
     const categorizedCatalog = useMemo(() => {
         const search = catalogSearch.trim().toLowerCase();
         const matchesQuery = (item) =>
@@ -305,13 +314,21 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
             (item.sub_category || "").toLowerCase().includes(search) ||
             (item.serial_number || "").toLowerCase().includes(search);
 
-        const handTools = catalog.filter(
+        const templateAllowedIds = selectedTemplateObj
+            ? new Set((selectedTemplateObj.items || []).map((it) => Number(it.inventory_item_id || it.item_id)))
+            : null;
+
+        const basePool = templateAllowedIds
+            ? catalog.filter((item) => templateAllowedIds.has(Number(item.item_id)))
+            : catalog;
+
+        const handTools = basePool.filter(
             (item) => getItemCategoryGroup(item) === "hand_tool" && matchesQuery(item)
         );
-        const powerTools = catalog.filter(
+        const powerTools = basePool.filter(
             (item) => getItemCategoryGroup(item) === "power_tool" && matchesQuery(item)
         );
-        const materials = catalog.filter(
+        const materials = basePool.filter(
             (item) => getItemCategoryGroup(item) === "material" && matchesQuery(item)
         );
 
@@ -320,7 +337,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
             power_tools: powerTools,
             materials: materials,
         };
-    }, [catalog, catalogSearch]);
+    }, [catalog, catalogSearch, selectedTemplateObj]);
 
     const selectedFullItems = useMemo(() => {
         return Object.keys(selectedItemsMap)
@@ -350,6 +367,57 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         };
     }, [selectedFullItems]);
 
+    const applyTemplateSelection = useCallback((template, isOcular = false) => {
+        if (!template) {
+            setSelectedTemplateId(null);
+            return;
+        }
+        setSelectedTemplateId(Number(template.id));
+        const nextMap = {};
+        (template.items || []).forEach((tplItem) => {
+            if (isOcular && tplItem.category === "material") return;
+            if (!tplItem.is_available) return;
+            const liveMax = Math.max(1, Number(tplItem.quantity_on_hand || 1));
+            const qty = tplItem.category === "power_tool"
+                ? 1
+                : Math.min(Math.max(1, Number(tplItem.default_quantity || 1)), liveMax);
+            nextMap[tplItem.inventory_item_id || tplItem.item_id] = {
+                selected: true,
+                quantity: qty,
+                notes: "",
+            };
+        });
+        setSelectedItemsMap(nextMap);
+        // Focus first category that has items in this template
+        if ((template.hand_tools_count || 0) > 0) setActiveCategoryTab("hand_tools");
+        else if ((template.power_tools_count || 0) > 0) setActiveCategoryTab("power_tools");
+        else if (!isOcular && (template.materials_count || 0) > 0) setActiveCategoryTab("materials");
+    }, []);
+
+    const loadMatchingTemplatesForBooking = useCallback(async (job, autoSelectRecommended = false) => {
+        if (!job?.booking_id || !TECHNICIAN_ENDPOINTS.bookingChecklistTemplates) return;
+        setTemplatesLoading(true);
+        try {
+            const { data } = await window.axios.get(
+                TECHNICIAN_ENDPOINTS.bookingChecklistTemplates(job.booking_id)
+            );
+            const recommended = Array.isArray(data?.recommended) ? data.recommended : [];
+            setMatchingTemplates(recommended);
+            if (autoSelectRecommended && recommended.length > 0) {
+                const isOcular = Boolean(
+                    job.is_ocular_inspection ||
+                        Number(job.service_id) === 4 ||
+                        String(job.service || "").toLowerCase().includes("ocular")
+                );
+                applyTemplateSelection(recommended[0], isOcular);
+            }
+        } catch {
+            setMatchingTemplates([]);
+        } finally {
+            setTemplatesLoading(false);
+        }
+    }, [applyTemplateSelection]);
+
     // Open Checklist Builder for a Job
     const openCreateChecklist = (job) => {
         if (String(job?.booking_status || "").trim().toLowerCase() === "pending") {
@@ -371,20 +439,26 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         setEditingChecklist(null);
         setChecklistNotes("");
         setSelectedItemsMap({});
+        setSelectedTemplateId(null);
+        setMatchingTemplates([]);
         setCatalogSearch("");
         setActiveCategoryTab("hand_tools");
         setReviewModalOpen(false);
         setBuilderOpen(true);
+        fetchCatalog();
+        loadMatchingTemplatesForBooking(job, true);
     };
 
     const openEditChecklist = (job, checklist) => {
         if (checklist.status !== "Pending") {
-            addToast("Approved checklists are locked.", "error");
+            addToast("Only Pending checklists can be edited.", "error");
             return;
         }
         setBuilderBooking(job);
         setEditingChecklist(checklist);
         setChecklistNotes(checklist.notes || "");
+        setSelectedTemplateId(checklist.checklist_template_id ? Number(checklist.checklist_template_id) : null);
+        setMatchingTemplates([]);
         const newMap = {};
         if (Array.isArray(checklist.items)) {
             checklist.items.forEach((item) => {
@@ -400,6 +474,8 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         setActiveCategoryTab("hand_tools");
         setReviewModalOpen(false);
         setBuilderOpen(true);
+        fetchCatalog();
+        loadMatchingTemplatesForBooking(job, false);
     };
 
     const toggleItemSelection = (itemOrId) => {
@@ -567,6 +643,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                 const url = TECHNICIAN_ENDPOINTS.storeChecklist;
                 const { data } = await window.axios.post(url, {
                     booking_id: Number(builderBooking.booking_id),
+                    checklist_template_id: selectedTemplateId ? Number(selectedTemplateId) : null,
                     notes: checklistNotes,
                     items: itemsPayload,
                 });
@@ -913,6 +990,106 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                         </button>
                     </div>
                 </div>
+
+                {/* Template Selector Bar (Recommended Templates + Custom Checklist) */}
+                {!editingChecklist && (
+                    <div
+                        className="card"
+                        style={{
+                            padding: "12px 16px",
+                            marginBottom: 16,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                        }}
+                    >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: "#1E2F5F" }}>
+                                Checklist Mode
+                            </span>
+                            {templatesLoading && (
+                                <span style={{ fontSize: 11, color: "#64748B" }}>
+                                    Matching templates...
+                                </span>
+                            )}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                            {matchingTemplates.map((tpl) => {
+                                const active = Number(selectedTemplateId) === Number(tpl.id);
+                                return (
+                                    <button
+                                        key={tpl.id}
+                                        type="button"
+                                        onClick={() => applyTemplateSelection(tpl, isBuilderOcular)}
+                                        style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: 8,
+                                            padding: "8px 12px",
+                                            borderRadius: 9,
+                                            border: "1.5px solid",
+                                            borderColor: active ? "#2563EB" : "#CBD5E1",
+                                            background: active ? "#EFF6FF" : "#FFFFFF",
+                                            color: "#1E2F5F",
+                                            cursor: "pointer",
+                                            textAlign: "left",
+                                        }}
+                                    >
+                                        <div>
+                                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                                <span style={{ fontSize: 12.5, fontWeight: 700 }}>
+                                                    {tpl.name}
+                                                </span>
+                                                <span
+                                                    style={{
+                                                        fontSize: 10,
+                                                        fontWeight: 700,
+                                                        padding: "1px 7px",
+                                                        borderRadius: 999,
+                                                        background: "#DCFCE7",
+                                                        color: "#15803D",
+                                                    }}
+                                                >
+                                                    Recommended
+                                                </span>
+                                            </div>
+                                            <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
+                                                {tpl.items_count} items · M:{tpl.materials_count} H:{tpl.hand_tools_count} P:{tpl.power_tools_count}
+                                            </div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+
+                            <button
+                                type="button"
+                                onClick={() => setSelectedTemplateId(null)}
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 8,
+                                    padding: "8px 12px",
+                                    borderRadius: 9,
+                                    border: "1.5px solid",
+                                    borderColor: selectedTemplateId === null ? "#2563EB" : "#CBD5E1",
+                                    background: selectedTemplateId === null ? "#EFF6FF" : "#FFFFFF",
+                                    color: "#1E2F5F",
+                                    cursor: "pointer",
+                                    textAlign: "left",
+                                }}
+                            >
+                                <div>
+                                    <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                                        Custom Checklist
+                                    </div>
+                                    <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
+                                        All worker inventory
+                                    </div>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+                )}
 
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 310px", gap: 18, alignItems: "start" }}>
                     {/* Left: Categorized Items (Hand Tools, Power Tools, Materials) */}
@@ -1326,6 +1503,22 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                     onCancel={() => !savingChecklist && setReviewModalOpen(false)}
                 >
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span
+                                style={{
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    padding: "3px 10px",
+                                    borderRadius: 999,
+                                    background: selectedTemplateObj ? "#EFF6FF" : "#F1F5F9",
+                                    color: selectedTemplateObj ? "#1D4ED8" : "#475569",
+                                }}
+                            >
+                                {selectedTemplateObj
+                                    ? `Template: ${selectedTemplateObj.name}`
+                                    : "Custom Checklist"}
+                            </span>
+                        </div>
                         {[
                             { key: "hand_tools", label: "Hand Tools", color: "#2563EB", bg: "#EAF2FF", border: "#C7DDFD" },
                             { key: "power_tools", label: "Power Tools", color: "#10213F", bg: "#F4F7FB", border: "#E2E8F0" },

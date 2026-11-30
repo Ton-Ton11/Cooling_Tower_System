@@ -108,6 +108,30 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
         return [$bookingId, $toolId, $materialId];
     }
 
+    private function completeTwoStageChecklistApproval(User $toolsMan, User $manager, int $checklistId, int $bookingId, string $clientName = 'Customer'): void
+    {
+        $this->actingAs($toolsMan)
+            ->patchJson("/tools-man/checklists/{$checklistId}/partial-approve")
+            ->assertStatus(200);
+
+        $this->actingAs($manager)
+            ->postJson('/manager/documents', [
+                'document_type' => 'quotation',
+                'booking_id' => $bookingId,
+                'client_name' => $clientName,
+                'subject' => "Service Quotation — Booking #{$bookingId}",
+                'issue_date' => now()->toDateString(),
+                'items' => [
+                    ['description' => 'Service Materials & Tools', 'quantity' => 1, 'unit_price' => 1500],
+                ],
+            ])
+            ->assertStatus(201);
+
+        $this->actingAs($manager)
+            ->patchJson("/manager/checklists/{$checklistId}/approve")
+            ->assertStatus(200);
+    }
+
     public function test_non_ocular_booking_quotation_transitions_to_waiting_and_signed_on_payment_turnover(): void
     {
         $manager = $this->createUser(2, 'Manny', 'Manager');
@@ -118,7 +142,7 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
 
         [$bookingId, $toolId, $materialId] = $this->createApprovedBookingWithInventory(1, $customer, $leadTech, $asstTech);
 
-        // 1. Technician submits checklist -> Tools Man approves -> Booking In-Progress & Quotation waiting to sign
+        // 1. Technician submits checklist -> Tools Man partially approves -> Manager quotes & final approves -> Booking In-Progress & Quotation waiting to sign
         $storeRes = $this->actingAs($leadTech)->postJson('/technician/checklists', [
             'booking_id' => $bookingId,
             'items' => [
@@ -131,8 +155,7 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
         $toolChecklistItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $toolId)['id'];
         $matChecklistItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $materialId)['id'];
 
-        $approveRes = $this->actingAs($toolsMan)->patchJson("/tools-man/checklists/{$checklistId}/approve");
-        $approveRes->assertStatus(200);
+        $this->completeTwoStageChecklistApproval($toolsMan, $manager, $checklistId, $bookingId, 'Maria Santos');
 
         $bookingAfterApprove = DB::table('bookings')->where('booking_id', $bookingId)->first();
         $this->assertSame('In-Progress', $bookingAfterApprove->booking_status);
@@ -152,7 +175,11 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
             ->assertStatus(200);
 
         $this->actingAs($toolsMan)
-            ->postJson("/tools-man/checklists/{$checklistId}/complete")
+            ->postJson("/tools-man/checklists/{$checklistId}/partial-complete")
+            ->assertStatus(200);
+
+        $this->actingAs($manager)
+            ->postJson("/manager/checklists/{$checklistId}/complete")
             ->assertStatus(200);
 
         // 3. Technician turns over payment with proof -> Quotation becomes "Signed by Maria Santos"
@@ -183,6 +210,7 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
 
     public function test_technician_and_tools_man_can_return_consumable_materials_by_selected_quantity(): void
     {
+        $manager = $this->createUser(2, 'Manny', 'Manager');
         $toolsMan = $this->createUser(4, 'Tony', 'Toolsman');
         $leadTech = $this->createUser(5, 'Leo', 'Tech');
         $asstTech = $this->createUser(5, 'Alex', 'Helper');
@@ -201,7 +229,7 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
         $checklistId = (int) $storeRes->json('data.checklist_id');
         $matItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $materialId)['id'];
 
-        $this->actingAs($toolsMan)->patchJson("/tools-man/checklists/{$checklistId}/approve")->assertStatus(200);
+        $this->completeTwoStageChecklistApproval($toolsMan, $manager, $checklistId, $bookingId, 'Juan Cruz');
 
         // Stock deducted from 10 -> 5
         $this->assertSame(5, (int) DB::table('inventory_items')->where('item_id', $materialId)->value('quantity_on_hand'));
@@ -249,7 +277,7 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
         $toolItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $toolId)['id'];
         $matItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $materialId)['id'];
 
-        $this->actingAs($toolsMan)->patchJson("/tools-man/checklists/{$checklistId}/approve")->assertStatus(200);
+        $this->completeTwoStageChecklistApproval($toolsMan, $manager, $checklistId, $bookingId, 'Elena Reyes');
 
         // Cannot submit failed booking before checklist is Completed
         $this->actingAs($leadTech)
@@ -269,7 +297,8 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
                 ],
             ])
             ->assertStatus(200);
-        $this->actingAs($toolsMan)->postJson("/tools-man/checklists/{$checklistId}/complete")->assertStatus(200);
+        $this->actingAs($toolsMan)->postJson("/tools-man/checklists/{$checklistId}/partial-complete")->assertStatus(200);
+        $this->actingAs($manager)->postJson("/manager/checklists/{$checklistId}/complete")->assertStatus(200);
 
         // Submit Failed Booking report
         $failedRes = $this->actingAs($leadTech)->postJson("/technician/bookings/{$bookingId}/failed-booking", [
@@ -325,9 +354,10 @@ class QuotationFailedBookingAndMaterialReturnTest extends TestCase
         $checklistId = (int) $storeRes->json('data.checklist_id');
         $toolItemId = collect($storeRes->json('data.items'))->firstWhere('item_id', $toolId)['id'];
 
-        $this->actingAs($toolsMan)->patchJson("/tools-man/checklists/{$checklistId}/approve")->assertStatus(200);
+        $this->completeTwoStageChecklistApproval($toolsMan, $manager, $checklistId, $bookingId, 'Pedro Cruz');
         $this->actingAs($toolsMan)->patchJson("/tools-man/checklists/{$checklistId}/items/{$toolItemId}/status", ['status' => 'returned'])->assertStatus(200);
-        $this->actingAs($toolsMan)->postJson("/tools-man/checklists/{$checklistId}/complete")->assertStatus(200);
+        $this->actingAs($toolsMan)->postJson("/tools-man/checklists/{$checklistId}/partial-complete")->assertStatus(200);
+        $this->actingAs($manager)->postJson("/manager/checklists/{$checklistId}/complete")->assertStatus(200);
 
         $this->actingAs($leadTech)->postJson("/technician/bookings/{$bookingId}/failed-booking", [
             'reason' => 'Customer was not home when we arrived.',

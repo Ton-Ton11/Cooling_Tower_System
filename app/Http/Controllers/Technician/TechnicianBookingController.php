@@ -113,22 +113,29 @@ class TechnicianBookingController extends TechnicianBaseController
         // Attach checklists (newest first) with creator name and categorized items
         $checklistRows = DB::table('tool_checklists')
             ->leftJoin('users as creator', 'creator.user_id', '=', 'tool_checklists.technician_id')
+            ->leftJoin('users as partial_approver', 'partial_approver.user_id', '=', 'tool_checklists.partially_approved_by')
             ->leftJoin('users as approver', 'approver.user_id', '=', 'tool_checklists.approved_by')
+            ->leftJoin('checklist_templates as tpl', 'tpl.id', '=', 'tool_checklists.checklist_template_id')
             ->whereIn('tool_checklists.booking_id', $bookingIds)
             ->orderByDesc('tool_checklists.checklist_id')
             ->get([
                 'tool_checklists.checklist_id',
                 'tool_checklists.booking_id',
                 'tool_checklists.technician_id',
+                'tool_checklists.checklist_template_id',
                 'tool_checklists.status',
                 'tool_checklists.notes',
                 'tool_checklists.created_at',
+                'tool_checklists.partially_approved_at',
                 'tool_checklists.approved_at',
                 'tool_checklists.completed_at',
                 'creator.given_name as creator_given_name',
                 'creator.last_name as creator_last_name',
+                'partial_approver.given_name as partial_approver_given_name',
+                'partial_approver.last_name as partial_approver_last_name',
                 'approver.given_name as approver_given_name',
                 'approver.last_name as approver_last_name',
+                'tpl.name as template_name',
             ]);
 
         $checklistIds = $checklistRows->pluck('checklist_id')->all();
@@ -196,13 +203,18 @@ class TechnicianBookingController extends TechnicianBaseController
         $checklistsByBooking = $checklistRows->map(function ($cl) use ($itemsByChecklist) {
             $items = collect($itemsByChecklist->get($cl->checklist_id, []))->values();
             $creatorName = trim(($cl->creator_given_name ?? '') . ' ' . ($cl->creator_last_name ?? ''));
+            $partialApproverName = trim(($cl->partial_approver_given_name ?? '') . ' ' . ($cl->partial_approver_last_name ?? ''));
             $approverName = trim(($cl->approver_given_name ?? '') . ' ' . ($cl->approver_last_name ?? ''));
 
             return [
                 'checklist_id' => (int) $cl->checklist_id,
                 'booking_id' => (int) $cl->booking_id,
                 'technician_id' => $cl->technician_id ? (int) $cl->technician_id : null,
+                'checklist_template_id' => $cl->checklist_template_id ? (int) $cl->checklist_template_id : null,
+                'template_name' => $cl->template_name ?: null,
                 'technician_name' => $creatorName ?: null,
+                'partially_approved_by_name' => $partialApproverName ?: null,
+                'partially_approved_at' => $cl->partially_approved_at,
                 'approved_by_name' => $approverName ?: null,
                 'status' => $cl->status,
                 'notes' => $cl->notes,

@@ -1,6 +1,8 @@
 import React from "react";
 
 const BLUE = { bg: "#EAF2FF", text: "#2563EB", border: "#C7DDFD", dot: "#2563EB" };
+const INDIGO = { bg: "#EEF2FF", text: "#4338CA", border: "#C7D2FE", dot: "#4F46E5" };
+const TEAL = { bg: "#F0FDFA", text: "#0F766E", border: "#99F6E4", dot: "#14B8A6" };
 const GREEN = { bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0", dot: "#16A34A" };
 const AMBER = { bg: "#FFFBEB", text: "#B45309", border: "#FDE68A", dot: "#D97706" };
 const RED = { bg: "#FEF2F2", text: "#DC2626", border: "#FECACA", dot: "#DC2626" };
@@ -9,6 +11,8 @@ const SLATE = { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0", dot: "#64748B
 const cfg = {
     Pending: AMBER,
     pending: AMBER,
+    "Partially Approved": INDIGO,
+    partially_approved: INDIGO,
     "Pending Verification": AMBER,
     "Pending Review": AMBER,
     "Pending Payment Review": AMBER,
@@ -21,7 +25,8 @@ const cfg = {
     Lost: AMBER,
     lost: AMBER,
     "Spare Part": AMBER,
-    "Partially Completed": AMBER,
+    "Partially Completed": TEAL,
+    partially_completed: TEAL,
     "Low Stock": AMBER,
     "Expiring Soon": AMBER,
     "waiting for customer to sign": AMBER,
