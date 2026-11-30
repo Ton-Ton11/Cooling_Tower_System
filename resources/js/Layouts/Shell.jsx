@@ -6,6 +6,7 @@ import Sidebar from "./Sidebar";
 import Topbar from "./Topbar";
 import Overview from "../Pages/SuperAdmin/Overview";
 import Bookings from "../Pages/Shared/Bookings";
+import BusinessCustomerVerification from "../Pages/Shared/BusinessCustomerVerification";
 import StaffAccounts from "../Pages/Shared/StaffAccounts";
 import MaterialsTools from "../Pages/Shared/MaterialsTools";
 import Checklists from "../Pages/Shared/Checklists";
@@ -136,6 +137,8 @@ function Shell() {
     const sidebarBadges = useMemo(
         () => ({
             bookings: dashboardData?.stats?.pending_bookings ?? 0,
+            business_customer:
+                dashboardData?.stats?.pending_business_verifications ?? 0,
             checklists: dashboardData?.stats?.pending_checklists ?? 0,
             announcements: dashboardData?.stats?.announcements ?? 0,
             reports:
@@ -161,6 +164,14 @@ function Shell() {
                 addToast={addToast}
                 onDataChanged={handleDataChanged}
                 defaultTab="All"
+            />
+        ),
+        business_customer: (
+            <BusinessCustomerVerification
+                key={`superadmin-b2b-${navNonce}`}
+                addToast={addToast}
+                onDataChanged={handleDataChanged}
+                endpoints={SUPER_ADMIN_ENDPOINTS}
             />
         ),
         reports: (

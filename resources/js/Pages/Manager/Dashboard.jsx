@@ -1,6 +1,7 @@
 import RoleShell from '../../Layouts/RoleShell';
 import Overview from './Overview';
 import Bookings from '../Shared/Bookings';
+import BusinessCustomerVerification from '../Shared/BusinessCustomerVerification';
 import SalesRecords from '../Shared/SalesRecords';
 import Documents from '../Shared/Documents';
 import ServiceCatalog from '../Shared/ServiceCatalog';
@@ -13,6 +14,7 @@ import { MANAGER_ENDPOINTS } from '../../utils/superAdmin';
 const ic = {
     dashboard: "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
     bookings: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    business: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
     sales: "M18 20V10 M12 20V4 M6 20v-6",
     documents: "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8",
     catalog: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01",
@@ -25,6 +27,7 @@ const ic = {
 const navItems = [
     { id: "dashboard", label: "Dashboard", icon: ic.dashboard },
     { id: "bookings", label: "Bookings", icon: ic.bookings },
+    { id: "business_customer", label: "Business Customer", icon: ic.business },
     { id: "reports", label: "Customer Reports & Chat", icon: ic.reports },
     { id: "certificates", label: "Certificate Monitoring", icon: ic.certificates },
     { id: "sales", label: "Sales & Records", icon: ic.sales },
@@ -53,6 +56,14 @@ export default function Dashboard() {
                 endpoints={MANAGER_ENDPOINTS}
                 navMeta={navMeta}
                 defaultTab="All"
+            />
+        ),
+        business_customer: (
+            <BusinessCustomerVerification
+                key={`manager-b2b-${navNonce || 0}`}
+                addToast={addToast}
+                onDataChanged={handleDataChanged}
+                endpoints={MANAGER_ENDPOINTS}
             />
         ),
         reports: (

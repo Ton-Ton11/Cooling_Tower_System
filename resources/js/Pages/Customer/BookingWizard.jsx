@@ -1067,11 +1067,11 @@ export default function BookingWizard({
                         <p>
                             {businessVerificationStatus === "rejected" ? (
                                 <>
-                                    Your business registration for <strong>{currentUser?.company_name}</strong> (TIN: <strong>{currentUser?.tin}</strong>) was not approved.
+                                    Your business registration for <strong>{currentUser?.company_name}</strong> (TIN: <strong>{currentUser?.tin}</strong>) was marked invalid.
                                     {currentUser?.verification_rejection_reason ? (
                                         <> Reason: <strong>{currentUser.verification_rejection_reason}</strong>.</>
                                     ) : null}{" "}
-                                    Please contact AC TOWER Customer Support to resolve your verification status.
+                                    Use the <strong>Resubmit Details</strong> button in the top banner to correct flagged fields and verify again.
                                 </>
                             ) : (
                                 <>

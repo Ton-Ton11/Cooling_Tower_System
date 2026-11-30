@@ -3,11 +3,14 @@
 namespace App\Http\Controllers\SuperAdmin;
 
 use App\Http\Controllers\Controller;
+use App\Services\BusinessVerificationService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 abstract class SuperAdminBaseController extends Controller
@@ -183,6 +186,7 @@ abstract class SuperAdminBaseController extends Controller
                 'users.business_permit_path',
                 'users.verification_status',
                 'users.verification_rejection_reason',
+                'users.verification_invalid_fields',
                 'users.resubmission_attempts',
                 'users.last_resubmitted_at',
                 'users.verified_at',
@@ -216,10 +220,17 @@ abstract class SuperAdminBaseController extends Controller
 
             $status = strtolower((string) ($row->verification_status ?? 'pending'));
             $statusLabel = match ($status) {
-                'approved' => 'Approved',
-                'rejected' => 'Rejected',
+                'approved' => 'Valid',
+                'rejected' => 'Invalid',
                 default => 'Pending',
             };
+            $invalidFields = BusinessVerificationService::normalizeInvalidFields($row->verification_invalid_fields ?? null);
+            $maxDailyAttempts = BusinessVerificationService::MAX_DAILY_ATTEMPTS;
+            $tz = config('app.timezone', 'Asia/Manila');
+            $attemptsToday = (! empty($row->last_resubmitted_at) && Carbon::parse($row->last_resubmitted_at)->timezone($tz)->isToday())
+                ? (int) ($row->resubmission_attempts ?? 0)
+                : 0;
+            $remainingToday = max(0, $maxDailyAttempts - $attemptsToday);
 
             return [
                 'user_id' => (int) $row->user_id,
@@ -233,7 +244,12 @@ abstract class SuperAdminBaseController extends Controller
                 'verification_status' => $status,
                 'verification_status_label' => $statusLabel,
                 'verification_rejection_reason' => $row->verification_rejection_reason,
+                'verification_invalid_fields' => $invalidFields,
+                'structured_address' => BusinessVerificationService::parseStructuredAddress($row->address ?? null),
                 'resubmission_attempts' => (int) ($row->resubmission_attempts ?? 0),
+                'attempts_used_today' => $attemptsToday,
+                'remaining_daily_attempts' => $remainingToday,
+                'max_daily_attempts' => $maxDailyAttempts,
                 'last_resubmitted_at' => $row->last_resubmitted_at ?? null,
                 'verified_at' => $row->verified_at,
                 'verified_by' => $row->verified_by ? (int) $row->verified_by : null,
@@ -252,6 +268,139 @@ abstract class SuperAdminBaseController extends Controller
                 'updated_at' => $row->updated_at,
             ];
         })->values();
+    }
+
+    protected function handleBusinessCustomersIndex(Request $request): JsonResponse
+    {
+        $query = $this->businessCustomersBaseQuery()
+            ->orderByRaw("CASE WHEN users.verification_status = 'pending' THEN 0 WHEN users.verification_status = 'rejected' THEN 1 ELSE 2 END")
+            ->orderByDesc('users.created_at');
+
+        if ($status = strtolower(trim((string) $request->input('status', '')))) {
+            $normalizedFilter = match ($status) {
+                'valid', 'approved' => 'approved',
+                'invalid', 'rejected' => 'rejected',
+                'pending' => 'pending',
+                default => null,
+            };
+            if ($normalizedFilter) {
+                $query->where('users.verification_status', $normalizedFilter);
+            }
+        }
+
+        $customers = $this->mapBusinessCustomers($query->get());
+
+        return response()->json([
+            'data' => $customers,
+            'meta' => [
+                'pending_count' => $customers->where('verification_status', 'pending')->count(),
+                'approved_count' => $customers->where('verification_status', 'approved')->count(),
+                'rejected_count' => $customers->where('verification_status', 'rejected')->count(),
+                'registration_fields' => BusinessVerificationService::REGISTRATION_FIELDS,
+                'max_daily_attempts' => BusinessVerificationService::MAX_DAILY_ATTEMPTS,
+            ],
+        ]);
+    }
+
+    protected function handleVerifyBusinessCustomer(Request $request, int $userId): JsonResponse
+    {
+        $rawStatus = strtolower(trim((string) ($request->input('status') ?? $request->input('verification_status') ?? $request->input('action') ?? '')));
+        $normalizedStatus = match ($rawStatus) {
+            'approve', 'approved', 'valid' => 'approved',
+            'reject', 'rejected', 'invalid' => 'rejected',
+            'pending', 'undo' => 'pending',
+            default => $rawStatus,
+        };
+
+        $request->merge(['verification_status' => $normalizedStatus]);
+
+        $validated = $request->validate([
+            'verification_status' => ['required', Rule::in(['approved', 'rejected', 'pending'])],
+            'rejection_reason' => [
+                Rule::requiredIf($normalizedStatus === 'rejected'),
+                'nullable',
+                'string',
+                'max:500',
+            ],
+            'invalid_fields' => [
+                Rule::requiredIf($normalizedStatus === 'rejected'),
+                'nullable',
+                'array',
+                'min:1',
+            ],
+            'invalid_fields.*' => ['string', Rule::in(BusinessVerificationService::validFieldKeys())],
+        ], [
+            'rejection_reason.required' => 'Please enter a reason why the business customer is invalid.',
+            'invalid_fields.required' => 'Please select at least one invalid registration field.',
+            'invalid_fields.min' => 'Please select at least one invalid registration field.',
+        ]);
+
+        $customer = DB::table('users')
+            ->where('user_id', $userId)
+            ->where('role_id', 6)
+            ->first();
+
+        if (! $customer) {
+            throw ValidationException::withMessages([
+                'user_id' => ['Customer account not found.'],
+            ]);
+        }
+
+        $isApproved = $validated['verification_status'] === 'approved';
+        $isPending = $validated['verification_status'] === 'pending';
+        $rejectionReason = $validated['verification_status'] === 'rejected'
+            ? trim((string) ($validated['rejection_reason'] ?? ''))
+            : null;
+        $invalidFields = $validated['verification_status'] === 'rejected'
+            ? BusinessVerificationService::normalizeInvalidFields($validated['invalid_fields'] ?? [])
+            : [];
+
+        if ($validated['verification_status'] === 'rejected' && empty($invalidFields)) {
+            throw ValidationException::withMessages([
+                'invalid_fields' => ['Please select at least one invalid registration field.'],
+            ]);
+        }
+
+        DB::table('users')
+            ->where('user_id', $userId)
+            ->update([
+                'verification_status' => $validated['verification_status'],
+                'verification_rejection_reason' => $rejectionReason ?: null,
+                'verification_invalid_fields' => $validated['verification_status'] === 'rejected' ? json_encode($invalidFields) : null,
+                'verified_at' => $isPending ? null : now(),
+                'verified_by' => $isPending ? null : (int) $request->user()->user_id,
+                'updated_at' => now(),
+            ]);
+
+        $fieldLabels = array_map(
+            fn ($key) => BusinessVerificationService::REGISTRATION_FIELDS[$key] ?? $key,
+            $invalidFields
+        );
+
+        $this->logActivity(
+            (int) $request->user()->user_id,
+            $isApproved ? 'APPROVE' : 'UPDATE',
+            sprintf(
+                '%s Business Customer account for "%s" (TIN: %s, Rep: %s)%s%s.',
+                $isApproved ? 'Verified as Valid' : ($isPending ? 'Reverted to Pending' : 'Marked as Invalid'),
+                $customer->company_name ?: 'Company',
+                $customer->tin ?: 'N/A',
+                $this->formatName($customer->given_name, $customer->middle_name, $customer->last_name),
+                (! $isApproved && ! $isPending && ! empty($fieldLabels)) ? ' — Invalid Fields: ' . implode(', ', $fieldLabels) : '',
+                (! $isApproved && ! $isPending && $rejectionReason) ? " — Reason: {$rejectionReason}" : ''
+            )
+        );
+
+        $updated = $this->businessCustomersBaseQuery()->where('users.user_id', $userId)->first();
+
+        return response()->json([
+            'message' => $isApproved
+                ? sprintf('Business account for "%s" has been verified as valid.', $customer->company_name ?: 'Customer')
+                : ($isPending
+                    ? sprintf('Verification for "%s" reverted to pending.', $customer->company_name ?: 'Customer')
+                    : sprintf('Business account for "%s" marked as invalid.', $customer->company_name ?: 'Customer')),
+            'data' => $updated ? $this->mapBusinessCustomers(collect([$updated]))->first() : null,
+        ]);
     }
 
     protected function latestPaymentSubquery()

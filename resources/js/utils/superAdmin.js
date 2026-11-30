@@ -163,6 +163,8 @@ export const MANAGER_ENDPOINTS = {
     invalidateTurnover: (bookingId) => `/manager/bookings/${bookingId}/invalidate-turnover`,
     reviewFailedBooking: (bookingId) => `/manager/bookings/${bookingId}/failed-booking/review`,
     reportBooking: (bookingId) => `/manager/bookings/${bookingId}/report`,
+    businessCustomers: "/manager/customers/business",
+    verifyBusinessCustomer: (userId) => `/manager/customers/${userId}/verify`,
     disabledDates: "/manager/disabled-dates",
     storeDisabledDate: "/manager/disabled-dates",
     deleteDisabledDate: (id) => `/manager/disabled-dates/${id}`,
@@ -942,6 +944,70 @@ export function buildAnnualRevenue(monthlyRevenue = []) {
     return Object.values(grouped).sort((left, right) =>
         String(left.year).localeCompare(String(right.year)),
     );
+}
+
+export const BUSINESS_MAX_DAILY_ATTEMPTS = 5;
+
+export const BUSINESS_REGISTRATION_FIELDS = [
+    { key: "company_name", label: "Company Name", group: "Company" },
+    { key: "tin", label: "TIN", group: "Company" },
+    { key: "business_permit", label: "Business Proof", group: "Company" },
+    { key: "given_name", label: "First Name", group: "Representative" },
+    { key: "last_name", label: "Last Name", group: "Representative" },
+    { key: "representative_role", label: "Job Title / Role", group: "Representative" },
+    { key: "contact_number", label: "Contact Number", group: "Representative" },
+    { key: "email", label: "Corporate Email", group: "Representative" },
+    { key: "street_house", label: "Street / Building", group: "Address" },
+    { key: "barangay", label: "Barangay", group: "Address" },
+    { key: "city", label: "City", group: "Address" },
+    { key: "province", label: "Province", group: "Address" },
+    { key: "landmark", label: "Landmark", group: "Address" },
+];
+
+export function getBusinessFieldLabel(key) {
+    return BUSINESS_REGISTRATION_FIELDS.find((f) => f.key === key)?.label || key;
+}
+
+export function parseStructuredBusinessAddress(address) {
+    let raw = String(address || "").trim();
+    const res = {
+        street_house: "",
+        barangay: "",
+        city: "",
+        province: "",
+        landmark: "",
+    };
+    if (!raw) return res;
+
+    const lm = raw.match(/\(Landmark:\s*([^)]*)\)\s*$/i);
+    if (lm) {
+        res.landmark = String(lm[1] || "").trim();
+        raw = raw.replace(/\(Landmark:\s*[^)]*\)\s*$/i, "").trim();
+    }
+
+    const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
+    const brgyIdx = parts.findIndex((p) => /^(brgy\.?|barangay)\s+/i.test(p));
+    if (brgyIdx !== -1) {
+        res.street_house = parts.slice(0, brgyIdx).join(", ");
+        res.barangay = parts[brgyIdx].replace(/^(brgy\.?|barangay)\s+/i, "").trim();
+        res.city = parts[brgyIdx + 1] || "";
+        res.province = parts.slice(brgyIdx + 2).join(", ");
+        return res;
+    }
+
+    if (parts.length >= 4) {
+        res.province = parts[parts.length - 1];
+        res.city = parts[parts.length - 2];
+        res.barangay = parts[parts.length - 3];
+        res.street_house = parts.slice(0, parts.length - 3).join(", ");
+    } else if (parts.length === 3) {
+        [res.street_house, res.city, res.province] = parts;
+    } else if (parts.length === 2) {
+        [res.street_house, res.city] = parts;
+    } else {
+        res.street_house = raw;
+    }
+    return res;
 }
 
 export function formatStorageUrl(url) {

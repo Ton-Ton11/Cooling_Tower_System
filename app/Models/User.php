@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\BusinessVerificationService;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -26,6 +27,7 @@ class User extends Authenticatable implements MustVerifyEmail
         'business_permit_path',
         'verification_status',
         'verification_rejection_reason',
+        'verification_invalid_fields',
         'resubmission_attempts',
         'last_resubmitted_at',
         'verified_at',
@@ -74,6 +76,7 @@ class User extends Authenticatable implements MustVerifyEmail
         'last_seen_at' => 'datetime',
         'hide_active_status' => 'boolean',
         'geospatial_alert_acknowledged_at' => 'datetime',
+        'verification_invalid_fields' => 'array',
         'resubmission_attempts' => 'integer',
         'last_resubmitted_at' => 'datetime',
         'verified_at' => 'datetime',
@@ -115,7 +118,7 @@ class User extends Authenticatable implements MustVerifyEmail
             return 0;
         }
 
-        $maxDailyAttempts = 3;
+        $maxDailyAttempts = BusinessVerificationService::MAX_DAILY_ATTEMPTS;
 
         if (is_null($this->last_resubmitted_at)) {
             return $maxDailyAttempts;

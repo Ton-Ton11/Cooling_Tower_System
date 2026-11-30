@@ -45,6 +45,8 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
     const [filterStatus, setFilterStatus] = useState("all"); // "all" | "active" | "expiring" | "submitted" | "expired"
     const [searchQuery, setSearchQuery] = useState("");
     const [scopeTab, setScopeTab] = useState("all"); // "all" | "personal" (for Head Technician)
+    const [certPage, setCertPage] = useState(1);
+    const CERTS_PER_PAGE = 16; // 4 columns x 4 rows table grid
 
     // Technician submission state
     const [submittingCertObj, setSubmittingCertObj] = useState(null);
@@ -482,6 +484,17 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
             return true;
         });
     }, [baseList, filterStatus, searchQuery]);
+
+    useEffect(() => {
+        setCertPage(1);
+    }, [filterStatus, searchQuery, scopeTab]);
+
+    const totalCertPages = Math.max(1, Math.ceil(filteredCertificates.length / CERTS_PER_PAGE));
+    const safeCertPage = Math.min(certPage, totalCertPages);
+    const paginatedCertificates = useMemo(() => {
+        const start = (safeCertPage - 1) * CERTS_PER_PAGE;
+        return filteredCertificates.slice(start, start + CERTS_PER_PAGE);
+    }, [filteredCertificates, safeCertPage, CERTS_PER_PAGE]);
 
     const summary = data.summary || {};
 
@@ -964,9 +977,9 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
             </div>
 
             {/* ══════════════════════════════════════════════════════════════════
-                CERTIFICATES LIST (ENHANCED CARD DESIGN & MINIMAL LABELS)
+                CERTIFICATES 4x4 TABLE GRID (MAINTAINS ALL DETAILS & ACTIONS)
             ══════════════════════════════════════════════════════════════════ */}
-            <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-4">
                 {loading ? (
                     <div className="py-12 text-center text-xs text-slate-400">
                         Loading certificates...
@@ -976,132 +989,168 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                         No certificates found matching your criteria.
                     </div>
                 ) : (
-                    <div className="space-y-3">
-                        {filteredCertificates.map((cert) => {
-                            const daysLeft = Number(cert.days_until_expiry ?? 99);
-                            const isSubmitted = cert.status === "Renewal Submitted";
-                            const isDeclined = cert.status === "Renewal Declined";
-                            const isExpired = (daysLeft < 0 || cert.status === "Expired") && !isSubmitted;
-                            const isWithinOneWeek = daysLeft <= 7 && daysLeft >= 0 && !isSubmitted && !isExpired;
+                    <>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B] px-1">
+                            <span>
+                                Showing{" "}
+                                <strong className="text-[#10213F]">
+                                    {(safeCertPage - 1) * CERTS_PER_PAGE + 1}–
+                                    {Math.min(safeCertPage * CERTS_PER_PAGE, filteredCertificates.length)}
+                                </strong>{" "}
+                                of <strong className="text-[#10213F]">{filteredCertificates.length}</strong> certificates
+                            </span>
+                            {totalCertPages > 1 && (
+                                <span className="font-semibold text-[#10213F]">
+                                    Page {safeCertPage} of {totalCertPages}
+                                </span>
+                            )}
+                        </div>
 
-                            // Minimal, friendly badge definitions
-                            let badgeStyle = "bg-emerald-50 text-emerald-800 border-emerald-200";
-                            let badgeText = "Active";
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 items-stretch">
+                            {paginatedCertificates.map((cert) => {
+                                const daysLeft = Number(cert.days_until_expiry ?? 99);
+                                const isSubmitted = cert.status === "Renewal Submitted";
+                                const isDeclined = cert.status === "Renewal Declined";
+                                const isExpired = (daysLeft < 0 || cert.status === "Expired") && !isSubmitted;
+                                const isWithinOneWeek = daysLeft <= 7 && daysLeft >= 0 && !isSubmitted && !isExpired;
 
-                            if (isSubmitted) {
-                                badgeStyle = "bg-[#EAF2FF] text-[#2563EB] border-[#C7DDFD]";
-                                badgeText = "Pending Review";
-                            } else if (isDeclined) {
-                                badgeStyle = "bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]";
-                                badgeText = isExpired ? "Declined (Expired)" : "Renewal Declined";
-                            } else if (isExpired) {
-                                badgeStyle = "bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]";
-                                badgeText = "Expired";
-                            } else if (isWithinOneWeek) {
-                                badgeStyle = "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]";
-                                badgeText = `Expiring Soon (${daysLeft}d)`;
-                            }
+                                // Minimal, friendly badge definitions
+                                let badgeStyle = "bg-emerald-50 text-emerald-800 border-emerald-200";
+                                let badgeText = "Active";
 
-                            const isManagerFormOpen = data.is_manager && verifyingCertObj?.certification_id === cert.certification_id;
-                            const isTechFormOpen = data.is_technician && !data.is_manager && submittingCertObj?.certification_id === cert.certification_id;
+                                if (isSubmitted) {
+                                    badgeStyle = "bg-[#EAF2FF] text-[#2563EB] border-[#C7DDFD]";
+                                    badgeText = "Pending Review";
+                                } else if (isDeclined) {
+                                    badgeStyle = "bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]";
+                                    badgeText = isExpired ? "Declined (Expired)" : "Renewal Declined";
+                                } else if (isExpired) {
+                                    badgeStyle = "bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]";
+                                    badgeText = "Expired";
+                                } else if (isWithinOneWeek) {
+                                    badgeStyle = "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]";
+                                    badgeText = `Expiring Soon (${daysLeft}d)`;
+                                }
 
-                            return (
-                                <div
-                                    key={cert.certification_id}
-                                    className={`p-5 rounded-xl border transition hover:shadow-xs flex flex-col justify-between gap-4 ${
-                                        isSubmitted
-                                            ? "bg-[#EAF2FF]/50 border-[#C7DDFD]"
-                                            : isDeclined
-                                            ? "bg-[#FEF2F2]/60 border-[#FECACA]"
-                                            : isExpired
-                                            ? "bg-[#FEF2F2]/40 border-[#FECACA]"
-                                            : isWithinOneWeek
-                                            ? "bg-[#FFFBEB]/50 border-[#FDE68A]"
-                                            : "bg-white border-[#E2E8F0] hover:border-[#C7DDFD]"
-                                    }`}
-                                >
-                                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                                        <div className="space-y-2.5 max-w-3xl">
-                                            <div className="flex items-center gap-2 flex-wrap">
+                                const isManagerFormOpen = data.is_manager && verifyingCertObj?.certification_id === cert.certification_id;
+                                const isTechFormOpen = data.is_technician && !data.is_manager && submittingCertObj?.certification_id === cert.certification_id;
+                                const isExpanded = isManagerFormOpen || isTechFormOpen;
+
+                                return (
+                                    <div
+                                        key={cert.certification_id}
+                                        className={`p-4 rounded-xl border transition hover:shadow-xs flex flex-col justify-between gap-3 ${
+                                            isExpanded ? "md:col-span-2 xl:col-span-4" : ""
+                                        } ${
+                                            isSubmitted
+                                                ? "bg-[#EAF2FF]/50 border-[#C7DDFD]"
+                                                : isDeclined
+                                                ? "bg-[#FEF2F2]/60 border-[#FECACA]"
+                                                : isExpired
+                                                ? "bg-[#FEF2F2]/40 border-[#FECACA]"
+                                                : isWithinOneWeek
+                                                ? "bg-[#FFFBEB]/50 border-[#FDE68A]"
+                                                : "bg-white border-[#E2E8F0] hover:border-[#C7DDFD]"
+                                        }`}
+                                    >
+                                        <div className="space-y-2.5 flex-1 flex flex-col">
+                                            {/* Row 1: Technician Tag & Status Badge */}
+                                            <div className="flex items-start justify-between gap-1.5 flex-wrap">
                                                 {cert.technician_name && (
-                                                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#10213F] text-white">
+                                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#10213F] text-white leading-tight max-w-full truncate">
                                                         {cert.technician_name}
                                                         {cert.technician_role ? ` • ${cert.technician_role}` : ""}
                                                     </span>
                                                 )}
 
-                                                <h3 className="text-sm font-semibold text-[#10213F]">
-                                                    {cert.certification_name}
-                                                </h3>
-
                                                 <span
-                                                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${badgeStyle}`}
+                                                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${badgeStyle}`}
                                                 >
                                                     {badgeText}
                                                 </span>
                                             </div>
 
-                                            <div className="flex items-center gap-3.5 flex-wrap text-xs text-[#64748B]">
-                                                <span className="inline-flex items-center gap-1">
-                                                    <Award className="size-3.5 text-[#2563EB] shrink-0" />
-                                                    <span>Issuer:</span>
-                                                    <strong className="text-[#172B4D] font-semibold">{cert.issuing_body}</strong>
-                                                </span>
-                                                <span className="inline-flex items-center gap-1">
-                                                    <FileText className="size-3.5 text-[#2563EB] shrink-0" />
-                                                    <span>License / ID:</span>
-                                                    <strong className="text-[#172B4D] font-semibold">{cert.certificate_number || "On File"}</strong>
-                                                </span>
-                                                {cert.issued_date && (
-                                                    <span>
-                                                        Issued: <strong className="text-[#172B4D] font-semibold">{cert.issued_date}</strong>
+                                            {/* Row 2: Certificate Name */}
+                                            <h3 className="text-[13px] font-bold text-[#10213F] leading-snug">
+                                                {cert.certification_name}
+                                            </h3>
+
+                                            {/* Row 3: Certificate Metadata Grid */}
+                                            <div className="grid grid-cols-2 gap-x-2.5 gap-y-2 text-[11px] text-[#64748B] bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]/80">
+                                                <div className="min-w-0">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] text-[#64748B] block">
+                                                        <Award className="size-3 text-[#2563EB] shrink-0" />
+                                                        <span>Issuer</span>
                                                     </span>
+                                                    <strong className="text-[#172B4D] font-semibold block truncate" title={cert.issuing_body}>
+                                                        {cert.issuing_body}
+                                                    </strong>
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] text-[#64748B] block">
+                                                        <FileText className="size-3 text-[#2563EB] shrink-0" />
+                                                        <span>License / ID</span>
+                                                    </span>
+                                                    <strong className="text-[#172B4D] font-semibold block truncate" title={cert.certificate_number || "On File"}>
+                                                        {cert.certificate_number || "On File"}
+                                                    </strong>
+                                                </div>
+                                                {cert.issued_date && (
+                                                    <div className="min-w-0">
+                                                        <span className="text-[10px] text-[#64748B] block">Issued</span>
+                                                        <strong className="text-[#172B4D] font-semibold block truncate">
+                                                            {cert.issued_date}
+                                                        </strong>
+                                                    </div>
                                                 )}
-                                                <span className="inline-flex items-center gap-1">
-                                                    <Calendar className="size-3.5 text-[#2563EB] shrink-0" />
-                                                    <span>Expires:</span>
-                                                    <strong className="text-[#10213F] font-semibold">{cert.expiry_date}</strong>
-                                                </span>
+                                                <div className="min-w-0">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] text-[#64748B] block">
+                                                        <Calendar className="size-3 text-[#2563EB] shrink-0" />
+                                                        <span>Expires</span>
+                                                    </span>
+                                                    <strong className="text-[#10213F] font-semibold block truncate">
+                                                        {cert.expiry_date}
+                                                    </strong>
+                                                </div>
                                             </div>
 
                                             {isDeclined && (
-                                                <div className="flex items-start gap-2 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs">
-                                                    <AlertTriangle className="size-4 text-[#DC2626] shrink-0 mt-0.5" />
-                                                    <div className="space-y-0.5">
+                                                <div className="flex items-start gap-2 p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-[11px]">
+                                                    <AlertTriangle className="size-3.5 text-[#DC2626] shrink-0 mt-0.5" />
+                                                    <div className="space-y-0.5 min-w-0">
                                                         <span className="font-semibold text-[#991B1B] block">Renewal Submission Declined by Manager</span>
-                                                        <p className="text-[11px] text-[#DC2626] leading-relaxed">
+                                                        <p className="text-[10.5px] text-[#DC2626] leading-snug">
                                                             {cert.notes?.includes("[Declined by Manager")
                                                                 ? cert.notes
                                                                 : "The submitted details were marked invalid by the manager. Please review feedback, correct your certificate details, and resubmit."}
-                         
-                                </p>
+                                                        </p>
                                                     </div>
                                                 </div>
                                             )}
 
-                                            <div className="text-[11px] text-[#64748B] bg-[#F4F7FB] px-3 py-1.5 rounded-lg border border-[#E2E8F0] leading-relaxed">
+                                            <div className="text-[11px] text-[#64748B] bg-[#F4F7FB] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] leading-snug">
                                                 {cert.action_notice}
                                             </div>
 
                                             {cert.notes && !isDeclined && (
-                                                <p className="text-[11px] text-[#64748B] italic">
+                                                <p className="text-[10.5px] text-[#64748B] italic leading-snug">
                                                     Note: {cert.notes}
                                                 </p>
                                             )}
                                         </div>
 
-                                        {/* RIGHT SIDE: COUNTDOWN & ACTION BUTTON */}
-                                        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-2.5 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-[#E2E8F0]">
-                                            <div className="text-left lg:text-right">
-                                                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#10213F]">
-                                                    <Clock className={`size-3.5 ${isExpired || isDeclined ? "text-[#DC2626]" : isWithinOneWeek ? "text-[#D97706]" : "text-[#2563EB]"}`} />
+                                        {/* BOTTOM BAR: COUNTDOWN & ACTION BUTTON */}
+                                        <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col gap-2 mt-auto">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#10213F]">
+                                                    <Clock className={`size-3.5 shrink-0 ${isExpired || isDeclined ? "text-[#DC2626]" : isWithinOneWeek ? "text-[#D97706]" : "text-[#2563EB]"}`} />
                                                     <span>
                                                         {isExpired
                                                             ? `Expired ${Math.abs(daysLeft)}d ago`
                                                             : `${daysLeft} ${daysLeft === 1 ? "day" : "days"} remaining`}
                                                     </span>
                                                 </div>
-                                                <span className="block text-[10px] text-slate-400 font-medium">
+                                                <span className="text-[10px] text-slate-400 font-medium whitespace-nowrap">
                                                     Renewal opens 7d prior
                                                 </span>
                                             </div>
@@ -1110,17 +1159,17 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                             {data.is_head_technician && Number(cert.user_id) !== Number(data.user_id) && !data.is_manager && (
                                                 <div>
                                                     {isSubmitted ? (
-                                                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold">
+                                                        <span className="w-full justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold">
                                                             <CheckCircle2 className="size-3.5 text-blue-600" />
                                                             <span>Pending Manager Review</span>
                                                         </span>
                                                     ) : isWithinOneWeek || isExpired || isDeclined ? (
-                                                        <div className="flex flex-col items-start sm:items-end gap-1">
+                                                        <div className="flex flex-col gap-1">
                                                             <button
                                                                 type="button"
                                                                 disabled={remindingId === cert.certification_id}
                                                                 onClick={() => handleRemindCrewMember(cert)}
-                                                                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                                                className="w-full justify-center px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                                                             >
                                                                 <Bell className="size-3.5" />
                                                                 <span>
@@ -1128,22 +1177,22 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                                                 </span>
                                                             </button>
                                                             {cert.last_reminded_at && (
-                                                                <span className="text-[10px] text-slate-400">
+                                                                <span className="text-[10px] text-slate-400 text-center">
                                                                     Reminded: {cert.last_reminded_at}
                                                                 </span>
                                                             )}
                                                         </div>
                                                     ) : (
-                                                        <div className="flex flex-col items-start sm:items-end gap-1">
-                                                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-50 text-slate-600 border border-slate-200 text-[11px] font-semibold">
-                                                                <ShieldCheck className="size-3.5 text-emerald-600" />
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 text-slate-600 border border-slate-200 text-[10.5px] font-semibold">
+                                                                <ShieldCheck className="size-3 text-emerald-600" />
                                                                 <span>Valid (Monitoring)</span>
                                                             </span>
                                                             <button
                                                                 type="button"
                                                                 disabled={remindingId === cert.certification_id}
                                                                 onClick={() => handleRemindCrewMember(cert)}
-                                                                className="text-[10.5px] text-blue-700 hover:underline font-semibold flex items-center gap-1 cursor-pointer pt-0.5"
+                                                                className="text-[10.5px] text-blue-700 hover:underline font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                                                             >
                                                                 <Bell className="size-3" />
                                                                 <span>Send Reminder</span>
@@ -1157,7 +1206,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                             {data.is_technician && !data.is_manager && (!data.is_head_technician || Number(cert.user_id) === Number(data.user_id)) && (
                                                 <div>
                                                     {isSubmitted ? (
-                                                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold">
+                                                        <span className="w-full justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold">
                                                             <CheckCircle2 className="size-3.5 text-blue-600" />
                                                             <span>Pending Manager Review</span>
                                                         </span>
@@ -1165,7 +1214,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                                         <button
                                                             type="button"
                                                             onClick={() => openTechnicianSubmitModal(cert)}
-                                                            className={`px-4 py-2 rounded-lg text-xs font-semibold shadow-xs transition flex items-center gap-1.5 cursor-pointer ${
+                                                            className={`w-full justify-center px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-xs transition flex items-center gap-1.5 cursor-pointer ${
                                                                 isTechFormOpen
                                                                     ? "bg-[#10213F] hover:bg-[#17315E] text-white"
                                                                     : isDeclined
@@ -1183,7 +1232,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                                             </span>
                                                         </button>
                                                     ) : (
-                                                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0] text-[11px] font-semibold">
+                                                        <span className="w-full justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0] text-[11px] font-semibold">
                                                             <ShieldCheck className="size-3.5 text-[#16A34A]" />
                                                             <span>Valid & Compliant</span>
                                                         </span>
@@ -1197,7 +1246,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                                     <button
                                                         type="button"
                                                         onClick={() => openManagerVerifyModal(cert)}
-                                                        className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1.5 cursor-pointer ${
+                                                        className={`w-full justify-center px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-2xs flex items-center gap-1.5 cursor-pointer ${
                                                             isManagerFormOpen
                                                                 ? "bg-[#10213F] hover:bg-[#17315E] text-white"
                                                                 : isSubmitted
@@ -1221,11 +1270,10 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                                 </div>
                                             )}
                                         </div>
-                                    </div>
 
-                                    {/* INLINE MANAGER & SUPER ADMIN UPDATE EXPIRY DRAWER (EXPANDS DIRECTLY BELOW THIS CERTIFICATE) */}
-                                    {isManagerFormOpen && (
-                                        <div className="mt-2 pt-4 border-t border-[#C7DDFD] bg-[#EAF2FF]/60 -mx-5 -mb-5 p-5 rounded-b-xl space-y-4 text-xs">
+                                        {/* INLINE MANAGER & SUPER ADMIN UPDATE EXPIRY DRAWER (EXPANDS DIRECTLY BELOW THIS CERTIFICATE) */}
+                                        {isManagerFormOpen && (
+                                            <div className="mt-1 pt-4 border-t border-[#C7DDFD] bg-[#EAF2FF]/60 -mx-4 -mb-4 p-5 rounded-b-xl space-y-4 text-xs">
                                             <div className="flex items-start justify-between gap-4 border-b border-[#C7DDFD] pb-3">
                                                 <div className="space-y-1">
                                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border border-[#C7DDFD] text-[#2563EB] text-[10px] font-semibold uppercase tracking-wider">
@@ -1437,7 +1485,7 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
 
                                     {/* INLINE TECHNICIAN RENEWAL SUBMISSION DRAWER (EXPANDS DIRECTLY BELOW THIS CERTIFICATE) */}
                                     {isTechFormOpen && (
-                                        <div className="mt-2 pt-4 border-t border-amber-200 bg-gradient-to-br from-amber-50/70 to-yellow-50/40 -mx-5 -mb-5 p-5 rounded-b-2xl animate-fadeIn space-y-4 text-xs">
+                                        <div className="mt-1 pt-4 border-t border-amber-200 bg-gradient-to-br from-amber-50/70 to-yellow-50/40 -mx-4 -mb-4 p-5 rounded-b-xl animate-fadeIn space-y-4 text-xs">
                                             <div className="flex items-start justify-between gap-4 border-b border-amber-200/70 pb-3">
                                                 <div className="space-y-1">
                                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 text-[10px] font-extrabold uppercase tracking-wider">
@@ -1543,10 +1591,48 @@ export default function CertificateMonitoring({ addToast, onDataChanged }) {
                                             </form>
                                         </div>
                                     )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        {totalCertPages > 1 && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                                <button
+                                    type="button"
+                                    disabled={safeCertPage <= 1}
+                                    onClick={() => setCertPage((p) => Math.max(1, p - 1))}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    Previous
+                                </button>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    {Array.from({ length: totalCertPages }, (_, i) => i + 1).map((pageNum) => (
+                                        <button
+                                            key={pageNum}
+                                            type="button"
+                                            onClick={() => setCertPage(pageNum)}
+                                            className={`w-8 h-8 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                                pageNum === safeCertPage
+                                                    ? "bg-[#10213F] text-white"
+                                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                            }`}
+                                        >
+                                            {pageNum}
+                                        </button>
+                                    ))}
                                 </div>
-                            );
-                        })}
-                    </div>
+                                <button
+                                    type="button"
+                                    disabled={safeCertPage >= totalCertPages}
+                                    onClick={() => setCertPage((p) => Math.min(totalCertPages, p + 1))}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    Next
+                                </button>
+                            </div>
+                        )}
+                    </>
                 )}
             </div>
 

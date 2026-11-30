@@ -32,12 +32,15 @@ class ManagerDashboardController extends ManagerBaseController
             : 0;
 
         $stats = [
-            'pending_bookings'     => DB::table('bookings')->where('booking_status', 'Pending')->count(),
-            'active_bookings'      => DB::table('bookings')->whereIn('booking_status', ['Approved', 'In-Progress'])->count(),
-            'completed_bookings'   => DB::table('bookings')->where('booking_status', 'Completed')->count(),
-            'announcements'        => DB::table('announcements')->count(),
-            'pending_reports'      => $pendingReportsCount,
-            'unread_customer_chat' => $unreadCustomerChatsCount,
+            'pending_bookings'               => DB::table('bookings')->where('booking_status', 'Pending')->count(),
+            'active_bookings'                => DB::table('bookings')->whereIn('booking_status', ['Approved', 'In-Progress'])->count(),
+            'completed_bookings'             => DB::table('bookings')->where('booking_status', 'Completed')->count(),
+            'announcements'                  => DB::table('announcements')->count(),
+            'pending_reports'                => $pendingReportsCount,
+            'unread_customer_chat'           => $unreadCustomerChatsCount,
+            'pending_business_verifications' => \Illuminate\Support\Facades\Schema::hasColumn('users', 'account_type')
+                ? DB::table('users')->where('role_id', 6)->where('account_type', 'business')->where('verification_status', 'pending')->count()
+                : 0,
         ];
 
         $pendingBookings = $this->bookingsBaseQuery()

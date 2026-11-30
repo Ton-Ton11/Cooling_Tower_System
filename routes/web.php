@@ -17,6 +17,7 @@ use App\Http\Controllers\Shared\DisabledBookingDateController;
 
 use App\Http\Controllers\Manager\ManagerDashboardController;
 use App\Http\Controllers\Manager\ManagerBookingController;
+use App\Http\Controllers\Manager\ManagerBusinessCustomerController;
 use App\Http\Controllers\Manager\ManagerAnnouncementController;
 use App\Http\Controllers\Manager\ManagerSalesController;
 
@@ -350,6 +351,12 @@ Route::prefix('manager')
             Route::post('/bookings/{bookingId}/failed-booking/review', 'reviewFailedBooking')->name('bookings.failed.review');
             Route::post('/bookings/{bookingId}/report', 'reportBooking')->name('bookings.report');
             Route::post('/unit-orders/{orderId}/confirm', 'confirmUnitOrder')->name('unit-orders.confirm');
+        });
+
+        // ─── Business Customer Verification ───
+        Route::controller(ManagerBusinessCustomerController::class)->group(function () {
+            Route::get('/customers/business', 'businessCustomersIndex')->name('customers.business.index');
+            Route::match(['post', 'patch'], '/customers/{userId}/verify', 'verifyBusinessCustomer')->name('customers.business.verify');
         });
 
         // ─── Disabled Booking Dates ───

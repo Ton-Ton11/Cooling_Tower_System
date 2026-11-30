@@ -313,9 +313,10 @@ function RoleShell({ navItems, buildPageComponents, dashboardEndpoint, defaultPa
     }, [addToast, sessionPageKey]);
 
     const sidebarBadges = useMemo(() => ({
-        bookings:      dashboardData?.stats?.pending_bookings ?? 0,
-        announcements: dashboardData?.stats?.announcements ?? 0,
-        reports:       (dashboardData?.stats?.pending_reports ?? 0) + (dashboardData?.stats?.unread_customer_chat ?? 0),
+        bookings:          dashboardData?.stats?.pending_bookings ?? 0,
+        business_customer: dashboardData?.stats?.pending_business_verifications ?? 0,
+        announcements:     dashboardData?.stats?.announcements ?? 0,
+        reports:           (dashboardData?.stats?.pending_reports ?? 0) + (dashboardData?.stats?.unread_customer_chat ?? 0),
     }), [dashboardData]);
 
     const isCustomerRole = Number(currentUser?.role_id) === 6;

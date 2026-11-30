@@ -65,6 +65,13 @@ export default function Dashboard({ onNavigate, dashboardData, isLoading, onRefr
         },
         {
             id: 2,
+            title: "Verify business customer accounts",
+            sub: `${stats.pending_business_verifications ?? 0} business registrations awaiting verification`,
+            target: "business_customer",
+            badge: "Verification",
+        },
+        {
+            id: 3,
             title: "Audit staff access & role permissions",
             sub: `${stats.active_staff ?? 0} active employees on platform`,
             target: "staff",

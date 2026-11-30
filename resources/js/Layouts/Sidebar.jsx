@@ -21,6 +21,8 @@ const ic = {
         "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
     bookings:
         "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    business:
+        "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
     staff:
         "M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2 M12 11a4 4 0 100-8 4 4 0 000 8z",
     materials:
@@ -45,6 +47,7 @@ const ic = {
 const navItems = [
     { id: "dashboard", label: "Dashboard", icon: ic.dashboard },
     { id: "bookings", label: "Bookings", icon: ic.bookings },
+    { id: "business_customer", label: "Business Customer", icon: ic.business },
     { id: "reports", label: "Customer Reports & Chat", icon: ic.reports },
     { id: "catalog", label: "Services & Catalog", icon: ic.catalog },
     { id: "teams", label: "Technician Teams", icon: ic.teams },

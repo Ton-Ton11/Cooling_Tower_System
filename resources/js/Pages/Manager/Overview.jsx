@@ -99,6 +99,13 @@ export default function ManagerDashboardOverview({ addToast, onNavigate, dashboa
     // Realistic Manager To-do items
     const managerToDos = [
         {
+            id: "business_customer_todo",
+            title: "Verify Business Customer Accounts",
+            sub: `${stats.pending_business_verifications ?? 0} business registrations awaiting verification`,
+            target: "business_customer",
+            badge: "Verification",
+        },
+        {
             id: "reports_todo",
             title: "Review Customer Reports & Support Chat",
             sub: `${stats.pending_reports ?? 0} pending problem reports & ${stats.unread_customer_chat ?? 0} unread chat messages`,

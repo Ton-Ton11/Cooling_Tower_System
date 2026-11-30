@@ -14,7 +14,11 @@ import OcularInspectionPage from "./OcularInspectionPage";
 import ReschedulePage from "./ReschedulePage";
 import Announcements from "../Shared/Announcements";
 import ResubmitBusinessModal from "../../Components/ResubmitBusinessModal";
-import { CUSTOMER_ENDPOINTS } from "../../utils/superAdmin";
+import {
+    BUSINESS_MAX_DAILY_ATTEMPTS,
+    CUSTOMER_ENDPOINTS,
+    getBusinessFieldLabel,
+} from "../../utils/superAdmin";
 
 function BusinessVerificationBanner({ user, onSuccess, addToast }) {
     const [isResubmitOpen, setIsResubmitOpen] = useState(false);
@@ -24,10 +28,14 @@ function BusinessVerificationBanner({ user, onSuccess, addToast }) {
     }
 
     const isRejected = user.verification_status === "rejected";
+    const maxAttempts = Number(user.max_daily_attempts || BUSINESS_MAX_DAILY_ATTEMPTS);
     const remainingAttempts = typeof user.remaining_daily_attempts === "number"
         ? user.remaining_daily_attempts
-        : 3;
+        : maxAttempts;
     const canResubmit = remainingAttempts > 0;
+    const invalidFields = Array.isArray(user.verification_invalid_fields)
+        ? user.verification_invalid_fields
+        : [];
 
     return (
         <>
@@ -55,7 +63,7 @@ function BusinessVerificationBanner({ user, onSuccess, addToast }) {
                             />
                         </svg>
                     </div>
-                    <div className="space-y-1 text-xs flex-1 min-w-0">
+                    <div className="space-y-1.5 text-xs flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-extrabold text-sm text-slate-900 truncate">
                                 {user.company_name || "Business Account"}
@@ -65,55 +73,68 @@ function BusinessVerificationBanner({ user, onSuccess, addToast }) {
                                     TIN: {user.tin}
                                 </span>
                             )}
-                            <StatusBadge status={isRejected ? "Rejected" : "Pending Verification"} />
+                            <StatusBadge status={isRejected ? "Invalid" : "Pending Verification"} />
                             {isRejected && (
                                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                                     canResubmit
                                         ? "bg-white/90 text-slate-700 border-slate-200"
                                         : "bg-red-100 text-red-800 border-red-200"
                                 }`}>
-                                    {remainingAttempts} of 3 Daily Attempts Left
+                                    {remainingAttempts}/{maxAttempts} Attempts Left Today
                                 </span>
                             )}
                         </div>
                         {isRejected ? (
-                            <div className="space-y-0.5">
+                            <div className="space-y-1">
                                 <p className="text-red-800 leading-relaxed">
-                                    Your business verification request could not be approved.
+                                    Business verification marked invalid.
                                     {user.verification_rejection_reason && (
                                         <> <strong>Reason:</strong> {user.verification_rejection_reason}</>
                                     )}
                                 </p>
+                                {invalidFields.length > 0 && (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="text-[11px] font-bold text-red-900">Invalid Fields:</span>
+                                        {invalidFields.map((fieldKey) => (
+                                            <span
+                                                key={fieldKey}
+                                                className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white border border-red-200 text-red-700"
+                                            >
+                                                {getBusinessFieldLabel(fieldKey)}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
                                 <p className="text-red-700/80 text-[11px]">
-                                    You can re-submit your corrected details up to 3 times per day for administrative re-review.
+                                    Update the highlighted field(s) and resubmit (up to {maxAttempts} attempts per day).
                                 </p>
                             </div>
                         ) : (
                             <p className="text-amber-900/90 leading-relaxed">
-                                Your <strong>Business / Corporate</strong> account is currently under admin review. You can browse services and explore your dashboard, and booking creation will unlock automatically once your company TIN and details are verified.
+                                Your <strong>Business / Corporate</strong> account is currently under admin review. Booking creation unlocks once verified.
                             </p>
                         )}
                     </div>
                 </div>
 
-                {/* Action Button for Rejected State */}
+                {/* Action Button for Invalid / Rejected State */}
                 {isRejected && (
                     <div className="shrink-0 flex sm:flex-col sm:items-end gap-1.5 self-end sm:self-center">
                         {canResubmit ? (
                             <button
                                 type="button"
                                 onClick={() => setIsResubmitOpen(true)}
-                                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-xs hover:shadow transition flex items-center gap-1.5"
+                                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-xs hover:shadow transition flex items-center gap-1.5 cursor-pointer"
                             >
                                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                                 </svg>
-                                <span>Re-submit Details</span>
+                                <span>Resubmit Details</span>
                             </button>
                         ) : (
                             <div className="text-right">
                                 <span className="inline-block px-3.5 py-1.5 rounded-xl bg-slate-200/90 border border-slate-300 text-slate-500 font-bold text-xs cursor-not-allowed">
-                                    Daily Limit Reached (3/3)
+                                    Daily Limit Reached ({maxAttempts}/{maxAttempts})
                                 </span>
                                 <span className="block text-[10px] text-red-700 font-semibold mt-0.5">
                                     Resets tomorrow at 12:00 AM
