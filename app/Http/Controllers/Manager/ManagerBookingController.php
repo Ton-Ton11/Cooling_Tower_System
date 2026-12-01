@@ -28,7 +28,22 @@ class ManagerBookingController extends ManagerBaseController
             'admin_assistants' => $this->adminAssistantsCollection(),
             'teams'            => $this->teamsCollection(),
             'unit_orders'      => $this->unitOrdersCollection(),
+            'schedule_config'  => \App\Http\Controllers\Customer\CustomerBookingController::buildScheduleConfig(),
         ]);
+    }
+
+    public function scheduleUnitOrderInstallation(Request $request, int $orderId): JsonResponse
+    {
+        $this->authorizeRole($request);
+
+        return response()->json($this->handleScheduleUnitOrderInstallationAction($request, $orderId));
+    }
+
+    public function rescheduleBooking(Request $request, int $bookingId): JsonResponse
+    {
+        $this->authorizeRole($request);
+
+        return response()->json($this->handleRescheduleBookingAction($request, $bookingId));
     }
 
     public function confirmUnitOrder(Request $request, int $orderId): JsonResponse

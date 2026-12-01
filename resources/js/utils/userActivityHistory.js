@@ -39,6 +39,16 @@ const PAGE_DETAILS = {
         description: "Purchased AC units, warranty span, and preventive maintenance countdown",
         icon: "warranty",
     },
+    my_orders: {
+        title: "My Orders",
+        description: "Track AC unit down payments, fulfillment choices, and installation schedules",
+        icon: "bookings",
+    },
+    ac_unit_orders: {
+        title: "AC Unit Orders",
+        description: "Verify customer AC unit down payments and manage fulfillment",
+        icon: "acunits",
+    },
     complaints: {
         title: "Report Problem",
         description: "Submit and track service problem reports sent to management",

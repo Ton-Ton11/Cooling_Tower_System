@@ -576,7 +576,10 @@ class CustomerMasterlistController extends Controller
                     'purchase_status' => $sale ? 'Purchased' : ($order?->order_status ?? ($u?->status ?? 'Owned')),
                     'unit_price' => (float) ($sale?->unit_price ?? $order?->unit_price ?? $u?->selling_price ?? 0),
                     'has_warranty' => $evaluated['has_warranty'],
-                    'warranty_overall_status' => $evaluated['overall_status'],
+                    'warranty_overall_status' => $evaluated['has_warranty'] ? $evaluated['overall_status'] : 'Not Applicable',
+                    'warranty_start_date' => $evaluated['has_warranty'] ? $anchorDateStr : null,
+                    'warranty_expiry_date' => $evaluated['has_warranty'] ? $evaluated['overall_expiry_date'] : null,
+                    'remaining_ymd_label' => $evaluated['overall_remaining_ymd_label'] ?? null,
                     'warranty_tiers' => $evaluated['tiers'],
                 ];
 

@@ -38,6 +38,41 @@ const CERT_STYLES = {
     Active: { bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
 };
 
+const TECH_STATUS_OPTIONS = ["Leave", "Vacation", "Suspended", "Absent"];
+
+const TECH_STATUS_STYLES = {
+    Leave: { bg: "#FFFBEB", text: "#B45309", border: "#FDE68A", dot: "#F59E0B" },
+    Vacation: { bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE", dot: "#2563EB" },
+    Suspended: { bg: "#FEF2F2", text: "#B91C1C", border: "#FECACA", dot: "#EF4444" },
+    Absent: { bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA", dot: "#EA580C" },
+};
+
+function computeInclusiveDays(startYmd, endYmd) {
+    if (!startYmd || !/^\d{4}-\d{2}-\d{2}$/.test(startYmd)) return null;
+    if (!endYmd || !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)) return null;
+    const [sy, sm, sd] = startYmd.split("-").map(Number);
+    const [ey, em, ed] = endYmd.split("-").map(Number);
+    const startUtc = Date.UTC(sy, sm - 1, sd);
+    const endUtc = Date.UTC(ey, em - 1, ed);
+    if (endUtc < startUtc) return null;
+    return Math.round((endUtc - startUtc) / 86400000) + 1;
+}
+
+function formatShortSpan(startYmd, endYmd) {
+    const fmt = (ymd) => {
+        if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return "";
+        const [y, m, d] = ymd.split("-").map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+        });
+    };
+    if (!startYmd) return "";
+    if (!endYmd) return `From ${fmt(startYmd)} · Until lifted`;
+    if (startYmd === endYmd) return fmt(startYmd);
+    return `${fmt(startYmd)} – ${fmt(endYmd)}`;
+}
+
 function getCurrentMonthKey() {
     const now = new Date();
     const y = now.getFullYear();
@@ -88,6 +123,20 @@ export default function CalendarSummary({
     const [editDateValue, setEditDateValue] = useState("");
     const [editNoteValue, setEditNoteValue] = useState("");
     const [savingEdit, setSavingEdit] = useState(false);
+
+    // Technician Status Management modal state (Manager & Super Admin only)
+    const [statusModalOpen, setStatusModalOpen] = useState(false);
+    const [statusForm, setStatusForm] = useState({
+        id: null,
+        technician_id: "",
+        status: "Leave",
+        start_date: "",
+        end_date: "",
+        reason: "",
+    });
+    const [savingStatus, setSavingStatus] = useState(false);
+    const [clearingStatus, setClearingStatus] = useState(false);
+    const [statusConflicts, setStatusConflicts] = useState([]);
 
     const debounceRef = useRef(null);
     const dateJumpInputRef = useRef(null);
@@ -202,6 +251,107 @@ export default function CalendarSummary({
         setSelectedDate(pickedDate);
         if (targetMonth !== month) {
             setMonth(targetMonth);
+        }
+    };
+
+    const canManageStatus = Boolean(
+        calendarData?.can_manage_technician_status &&
+            endpoints?.calendarTechnicianStatus
+    );
+
+    const openStatusModal = (preset = {}) => {
+        if (!canManageStatus) return;
+        const baseDate = preset.start_date || selectedDate || calendarData?.today || `${month}-01`;
+        const nextStatus = preset.status || "Leave";
+        const defaultEnd =
+            preset.end_date !== undefined
+                ? preset.end_date || ""
+                : nextStatus === "Suspended"
+                ? ""
+                : baseDate;
+        setStatusForm({
+            id: preset.id || null,
+            technician_id: preset.technician_id
+                ? String(preset.technician_id)
+                : String(calendarData?.technicians?.[0]?.user_id || ""),
+            status: nextStatus,
+            start_date: baseDate,
+            end_date: defaultEnd,
+            reason: preset.reason || "",
+        });
+        setStatusConflicts(Array.isArray(preset.jobs) ? preset.jobs : []);
+        setStatusModalOpen(true);
+    };
+
+    const handleSaveTechStatus = async (e) => {
+        e.preventDefault();
+        if (!canManageStatus || !statusForm.technician_id || !statusForm.start_date) {
+            return;
+        }
+        const needsEndDate = ["Leave", "Vacation"].includes(statusForm.status);
+        if (needsEndDate && !statusForm.end_date) {
+            addToast?.(`End date is required for ${statusForm.status}.`, "error");
+            return;
+        }
+        setSavingStatus(true);
+        try {
+            const payload = {
+                id: statusForm.id || undefined,
+                technician_id: Number(statusForm.technician_id),
+                status: statusForm.status,
+                start_date: statusForm.start_date,
+                end_date:
+                    statusForm.status === "Suspended"
+                        ? statusForm.end_date || null
+                        : statusForm.end_date || statusForm.start_date,
+                reason: statusForm.reason.trim() || null,
+            };
+            const { data } = await window.axios.post(
+                endpoints.calendarTechnicianStatus,
+                payload
+            );
+            const conflicts = Array.isArray(data?.conflicting_bookings)
+                ? data.conflicting_bookings
+                : [];
+            if (conflicts.length > 0) {
+                addToast?.(
+                    `${data?.message || "Status saved."} Note: ${conflicts.length} conflicting booking(s) exist.`,
+                    "info"
+                );
+            } else {
+                addToast?.(data?.message || "Technician status updated.", "success");
+            }
+            setStatusModalOpen(false);
+            await fetchCalendar(true);
+        } catch (error) {
+            addToast?.(
+                extractErrorMessage(error, "Unable to save technician status."),
+                "error"
+            );
+        } finally {
+            setSavingStatus(false);
+        }
+    };
+
+    const handleClearTechStatus = async () => {
+        if (!canManageStatus || !statusForm.id || !endpoints?.deleteCalendarTechnicianStatus) {
+            return;
+        }
+        setClearingStatus(true);
+        try {
+            const { data } = await window.axios.delete(
+                endpoints.deleteCalendarTechnicianStatus(statusForm.id)
+            );
+            addToast?.(data?.message || "Technician set back to available.", "success");
+            setStatusModalOpen(false);
+            await fetchCalendar(true);
+        } catch (error) {
+            addToast?.(
+                extractErrorMessage(error, "Unable to clear technician status."),
+                "error"
+            );
+        } finally {
+            setClearingStatus(false);
         }
     };
 
@@ -498,6 +648,24 @@ export default function CalendarSummary({
                                                     </span>
                                                 )}
 
+                                            {showAvail &&
+                                                (avail.unavailable_count || 0) > 0 && (
+                                                    <span
+                                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold truncate bg-amber-50 text-amber-800 border border-amber-200"
+                                                        title={(avail.unavailable || [])
+                                                            .map((u) => `${u.name}: ${u.status}`)
+                                                            .join(", ")}
+                                                    >
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                                                        <span className="truncate">
+                                                            {avail.unavailable_count === 1 &&
+                                                            avail.unavailable?.[0]?.status
+                                                                ? `1 ${avail.unavailable[0].status}`
+                                                                : `${avail.unavailable_count} Unavail`}
+                                                        </span>
+                                                    </span>
+                                                )}
+
                                             {showCerts && certCount > 0 && (
                                                 <span
                                                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold truncate border ${
@@ -650,9 +818,16 @@ export default function CalendarSummary({
                                 )}
 
                                 {/* 2. Technician Availability Section */}
-                                {showAvail && (
-                                    <section className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-                                        <div className="flex items-center justify-between">
+                                {showAvail && (() => {
+                                    const unavailList = Array.isArray(selectedDayData.availability.unavailable)
+                                        ? selectedDayData.availability.unavailable
+                                        : [];
+                                    const restOffList = (selectedDayData.availability.off || []).filter(
+                                        (t) => !t.is_status_override
+                                    );
+                                    return (
+                                    <section className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
+                                        <div className="flex items-center justify-between gap-2">
                                             <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                                                 <Users
                                                     size={12}
@@ -660,19 +835,107 @@ export default function CalendarSummary({
                                                 />
                                                 Availability
                                             </span>
-                                            <span className="text-[11px] font-bold text-slate-500">
-                                                {
-                                                    selectedDayData.availability
-                                                        .available_count
-                                                }
-                                                /
-                                                {
-                                                    selectedDayData.availability
-                                                        .total_count
-                                                }{" "}
-                                                Free
-                                            </span>
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-[11px] font-bold text-slate-500">
+                                                    {selectedDayData.availability.available_count}/
+                                                    {selectedDayData.availability.total_count} Free
+                                                </span>
+                                                {canManageStatus && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openStatusModal({})}
+                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#10213F] text-white text-[10px] font-bold hover:bg-[#1E3A6E] cursor-pointer"
+                                                    >
+                                                        + Set Status
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
+
+                                        {unavailList.length > 0 && (
+                                            <div className="flex flex-col gap-1.5">
+                                                <span className="text-[10px] font-bold uppercase text-amber-700">
+                                                    Unavailable ({unavailList.length})
+                                                </span>
+                                                {unavailList.map((t) => {
+                                                    const st =
+                                                        TECH_STATUS_STYLES[t.status] ||
+                                                        TECH_STATUS_STYLES.Leave;
+                                                    return (
+                                                        <div
+                                                            key={`unavail-${t.user_id}-${t.status_schedule_id}`}
+                                                            style={{
+                                                                background: st.bg,
+                                                                borderColor: st.border,
+                                                            }}
+                                                            className="rounded-lg border px-2.5 py-2 flex flex-col gap-1"
+                                                        >
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                                    <span
+                                                                        style={{ background: st.dot }}
+                                                                        className="w-2 h-2 rounded-full shrink-0"
+                                                                    />
+                                                                    <span className="text-xs font-bold text-slate-900 truncate">
+                                                                        {t.name}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="flex items-center gap-1 shrink-0">
+                                                                    <span
+                                                                        style={{
+                                                                            color: st.text,
+                                                                            borderColor: st.border,
+                                                                        }}
+                                                                        className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white border"
+                                                                    >
+                                                                        {t.status}
+                                                                    </span>
+                                                                    {t.has_conflict && (
+                                                                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-rose-600 text-white">
+                                                                            Conflict
+                                                                        </span>
+                                                                    )}
+                                                                    {canManageStatus && (
+                                                                        <button
+                                                                            type="button"
+                                                                            title="Edit or clear status"
+                                                                            aria-label={`Edit status for ${t.name}`}
+                                                                            onClick={() =>
+                                                                                openStatusModal({
+                                                                                    id: t.status_schedule_id,
+                                                                                    technician_id: t.user_id,
+                                                                                    status: t.status,
+                                                                                    start_date: t.start_date,
+                                                                                    end_date: t.end_date,
+                                                                                    reason: t.reason,
+                                                                                    jobs: t.jobs,
+                                                                                })
+                                                                            }
+                                                                            className="p-1 rounded hover:bg-white/70 text-slate-600 cursor-pointer"
+                                                                        >
+                                                                            <Pencil size={11} />
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                                                                <span>
+                                                                    {formatShortSpan(t.start_date, t.end_date)}
+                                                                    {t.duration_days
+                                                                        ? ` · ${t.duration_days} ${t.duration_days === 1 ? "day" : "days"}`
+                                                                        : ""}
+                                                                </span>
+                                                            </div>
+                                                            {t.reason && (
+                                                                <p className="text-[11px] text-slate-600 italic m-0">
+                                                                    {t.reason}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
 
                                         {selectedDayData.availability
                                             .available.length > 0 && (
@@ -688,14 +951,29 @@ export default function CalendarSummary({
                                                 </span>
                                                 <div className="flex flex-wrap gap-1.5">
                                                     {selectedDayData.availability.available.map(
-                                                        (t) => (
-                                                            <span
-                                                                key={t.user_id}
-                                                                className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800"
-                                                            >
-                                                                {t.name}
-                                                            </span>
-                                                        )
+                                                        (t) =>
+                                                            canManageStatus ? (
+                                                                <button
+                                                                    key={t.user_id}
+                                                                    type="button"
+                                                                    title="Set unavailability status"
+                                                                    onClick={() =>
+                                                                        openStatusModal({
+                                                                            technician_id: t.user_id,
+                                                                        })
+                                                                    }
+                                                                    className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer transition-colors"
+                                                                >
+                                                                    {t.name}
+                                                                </button>
+                                                            ) : (
+                                                                <span
+                                                                    key={t.user_id}
+                                                                    className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800"
+                                                                >
+                                                                    {t.name}
+                                                                </span>
+                                                            )
                                                     )}
                                                 </div>
                                             </div>
@@ -723,15 +1001,28 @@ export default function CalendarSummary({
                                                                 <span className="text-xs font-bold text-slate-900">
                                                                     {t.name}
                                                                 </span>
-                                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
-                                                                    {
-                                                                        t.job_count
-                                                                    }{" "}
-                                                                    {t.job_count ===
-                                                                    1
-                                                                        ? "job"
-                                                                        : "jobs"}
-                                                                </span>
+                                                                <div className="flex items-center gap-1">
+                                                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                                                                        {t.job_count}{" "}
+                                                                        {t.job_count === 1 ? "job" : "jobs"}
+                                                                    </span>
+                                                                    {canManageStatus && !t.unavailable_status && (
+                                                                        <button
+                                                                            type="button"
+                                                                            title="Set status"
+                                                                            aria-label={`Set status for ${t.name}`}
+                                                                            onClick={() =>
+                                                                                openStatusModal({
+                                                                                    technician_id: t.user_id,
+                                                                                    jobs: t.jobs,
+                                                                                })
+                                                                            }
+                                                                            className="p-1 rounded hover:bg-blue-100 text-slate-500 cursor-pointer"
+                                                                        >
+                                                                            <Pencil size={10} />
+                                                                        </button>
+                                                                    )}
+                                                                </div>
                                                             </div>
                                                             {t.jobs.map(
                                                                 (j, idx) => (
@@ -740,24 +1031,11 @@ export default function CalendarSummary({
                                                                         className="text-[11px] text-slate-600 flex items-center gap-1.5"
                                                                     >
                                                                         <Clock
-                                                                            size={
-                                                                                10
-                                                                            }
+                                                                            size={10}
                                                                             className="text-slate-400 shrink-0"
                                                                         />
                                                                         <span className="truncate">
-                                                                            {
-                                                                                j.time_slot
-                                                                            }{" "}
-                                                                            ·{" "}
-                                                                            {
-                                                                                j.service_name
-                                                                            }{" "}
-                                                                            (
-                                                                            {
-                                                                                j.client_name
-                                                                            }
-                                                                            )
+                                                                            {j.time_slot} · {j.service_name} ({j.client_name})
                                                                         </span>
                                                                     </div>
                                                                 )
@@ -768,34 +1046,26 @@ export default function CalendarSummary({
                                             </div>
                                         )}
 
-                                        {selectedDayData.availability.off
-                                            .length > 0 && (
+                                        {restOffList.length > 0 && (
                                             <div className="flex flex-col gap-1">
                                                 <span className="text-[10px] font-bold uppercase text-slate-500">
-                                                    Off / Unavailable (
-                                                    {
-                                                        selectedDayData
-                                                            .availability.off
-                                                            .length
-                                                    }
-                                                    )
+                                                    Rest / Off ({restOffList.length})
                                                 </span>
                                                 <div className="flex flex-wrap gap-1.5">
-                                                    {selectedDayData.availability.off.map(
-                                                        (t) => (
-                                                            <span
-                                                                key={t.user_id}
-                                                                className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-600"
-                                                            >
-                                                                {t.name}
-                                                            </span>
-                                                        )
-                                                    )}
+                                                    {restOffList.map((t) => (
+                                                        <span
+                                                            key={t.user_id}
+                                                            className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-600"
+                                                        >
+                                                            {t.name}
+                                                        </span>
+                                                    ))}
                                                 </div>
                                             </div>
                                         )}
                                     </section>
-                                )}
+                                    );
+                                })()}
 
                                 {/* 3. Certificates Section */}
                                 {showCerts && (
@@ -971,6 +1241,255 @@ export default function CalendarSummary({
                     </div>
                 </div>
             )}
+
+            {/* Set Technician Status Modal (Manager & Super Admin only) */}
+            {statusModalOpen && canManageStatus && (() => {
+                const isSuspended = statusForm.status === "Suspended";
+                const isEndRequired = ["Leave", "Vacation"].includes(statusForm.status);
+                const effectiveEnd = isSuspended
+                    ? statusForm.end_date
+                    : statusForm.end_date || statusForm.start_date;
+                const durationDays = computeInclusiveDays(statusForm.start_date, effectiveEnd);
+
+                return (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]"
+                        onClick={() => !savingStatus && !clearingStatus && setStatusModalOpen(false)}
+                    >
+                        <div
+                            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                                <div>
+                                    <h3 className="text-sm font-extrabold text-[#10213F] m-0">
+                                        {statusForm.id ? "Update Technician Status" : "Set Technician Status"}
+                                    </h3>
+                                    <p className="text-xs text-slate-500 m-0 mt-0.5">
+                                        Blocks assignment on covered dates.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setStatusModalOpen(false)}
+                                    className="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                                >
+                                    <X size={15} />
+                                </button>
+                            </div>
+
+                            <form onSubmit={handleSaveTechStatus} className="p-5 flex flex-col gap-3.5">
+                                <div>
+                                    <label
+                                        htmlFor="tech-status-technician"
+                                        className="block text-xs font-bold text-slate-700 mb-1"
+                                    >
+                                        Technician
+                                    </label>
+                                    <select
+                                        id="tech-status-technician"
+                                        required
+                                        value={statusForm.technician_id}
+                                        disabled={Boolean(statusForm.id)}
+                                        onChange={(e) =>
+                                            setStatusForm((p) => ({
+                                                ...p,
+                                                technician_id: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white focus:border-[#2563EB] focus:outline-none disabled:bg-slate-100"
+                                    >
+                                        <option value="">Select Technician</option>
+                                        {(calendarData?.technicians || []).map((t) => (
+                                            <option key={t.user_id} value={t.user_id}>
+                                                {t.name} ({t.role_label})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <span className="block text-xs font-bold text-slate-700 mb-1.5">
+                                        Status
+                                    </span>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                        {TECH_STATUS_OPTIONS.map((stOpt) => {
+                                            const active = statusForm.status === stOpt;
+                                            const stStyle = TECH_STATUS_STYLES[stOpt];
+                                            return (
+                                                <button
+                                                    key={stOpt}
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setStatusForm((p) => ({
+                                                            ...p,
+                                                            status: stOpt,
+                                                            end_date:
+                                                                stOpt === "Suspended"
+                                                                    ? ""
+                                                                    : p.end_date || p.start_date,
+                                                        }))
+                                                    }
+                                                    style={
+                                                        active
+                                                            ? {
+                                                                  background: stStyle.bg,
+                                                                  color: stStyle.text,
+                                                                  borderColor: stStyle.dot,
+                                                              }
+                                                            : undefined
+                                                    }
+                                                    className={`px-2.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                                                        active
+                                                            ? "ring-1 ring-inset"
+                                                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                                    }`}
+                                                >
+                                                    {stOpt}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-bold text-slate-700">
+                                            Duration
+                                        </span>
+                                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                                            {isSuspended && !statusForm.end_date
+                                                ? "Until lifted"
+                                                : durationDays
+                                                ? `${durationDays} ${durationDays === 1 ? "day" : "days"}`
+                                                : "Select dates"}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2.5">
+                                        <div>
+                                            <label
+                                                htmlFor="tech-status-from"
+                                                className="block text-[11px] font-semibold text-slate-500 mb-1"
+                                            >
+                                                From
+                                            </label>
+                                            <input
+                                                id="tech-status-from"
+                                                type="date"
+                                                required
+                                                value={statusForm.start_date}
+                                                onChange={(e) => {
+                                                    const nextStart = e.target.value;
+                                                    setStatusForm((p) => ({
+                                                        ...p,
+                                                        start_date: nextStart,
+                                                        end_date:
+                                                            p.status === "Suspended"
+                                                                ? p.end_date && p.end_date >= nextStart
+                                                                    ? p.end_date
+                                                                    : ""
+                                                                : !p.end_date || p.end_date < nextStart
+                                                                ? nextStart
+                                                                : p.end_date,
+                                                    }));
+                                                }}
+                                                className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 focus:border-[#2563EB] focus:outline-none"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="tech-status-to"
+                                                className="block text-[11px] font-semibold text-slate-500 mb-1"
+                                            >
+                                                {isSuspended ? "To (optional)" : "To"}
+                                            </label>
+                                            <input
+                                                id="tech-status-to"
+                                                type="date"
+                                                required={isEndRequired}
+                                                min={statusForm.start_date || undefined}
+                                                value={statusForm.end_date}
+                                                onChange={(e) =>
+                                                    setStatusForm((p) => ({
+                                                        ...p,
+                                                        end_date: e.target.value,
+                                                    }))
+                                                }
+                                                className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 focus:border-[#2563EB] focus:outline-none"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="tech-status-note"
+                                        className="block text-xs font-bold text-slate-700 mb-1"
+                                    >
+                                        Note (optional)
+                                    </label>
+                                    <input
+                                        id="tech-status-note"
+                                        type="text"
+                                        maxLength={500}
+                                        placeholder="Short reason"
+                                        value={statusForm.reason}
+                                        onChange={(e) =>
+                                            setStatusForm((p) => ({
+                                                ...p,
+                                                reason: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 focus:border-[#2563EB] focus:outline-none"
+                                    />
+                                </div>
+
+                                {statusConflicts.length > 0 && (
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                                        <strong>Booked on this date:</strong>{" "}
+                                        {statusConflicts
+                                            .map((j) => `${j.booking_ref || "Job"} (${j.client_name})`)
+                                            .join(", ")}
+                                        . Reassign in Bookings if needed.
+                                    </div>
+                                )}
+
+                                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                                    <div>
+                                        {statusForm.id && endpoints?.deleteCalendarTechnicianStatus && (
+                                            <button
+                                                type="button"
+                                                disabled={clearingStatus || savingStatus}
+                                                onClick={handleClearTechStatus}
+                                                className="px-3 py-2 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                                            >
+                                                {clearingStatus ? "Clearing..." : "Set Available"}
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            disabled={savingStatus || clearingStatus}
+                                            onClick={() => setStatusModalOpen(false)}
+                                            className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="submit"
+                                            disabled={savingStatus || clearingStatus || !statusForm.technician_id || !statusForm.start_date}
+                                            className="px-4 py-2 rounded-lg bg-[#2563EB] text-white text-xs font-bold hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                                        >
+                                            {savingStatus ? "Saving..." : "Save Status"}
+                                        </button>
+                                    </div>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }

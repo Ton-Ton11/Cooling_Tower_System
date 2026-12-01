@@ -873,6 +873,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         const isFeeWaived = Boolean(
             completeModal?.service_details?.booking_fee_waived ||
             completeModal?.item_order ||
+            completeModal?.ac_unit_order ||
             Number(completeModal?.payment_turnover?.reservation_down_payment) === 0
         );
         const reservationDownPayment = isFeeWaived
@@ -2874,6 +2875,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                                         const isFeeWaived = Boolean(
                                             completeModal.service_details?.booking_fee_waived ||
                                             completeModal.item_order ||
+                                            completeModal.ac_unit_order ||
                                             Number(completeModal.payment_turnover?.reservation_down_payment) === 0
                                         );
                                         const downPaymentAmt = isFeeWaived

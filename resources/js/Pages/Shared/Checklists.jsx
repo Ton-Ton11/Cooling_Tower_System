@@ -376,7 +376,7 @@ export default function Checklists({
     const canPartialApprove = Boolean((isToolsMan || isSuperAdmin) && ep.partialApproveChecklist);
     const canFinalApprove = Boolean((isManagerOrAdminAssistant || isSuperAdmin) && ep.approveChecklist);
     const canPartialComplete = Boolean((isToolsMan || isSuperAdmin) && ep.partialCompleteChecklist);
-    const canFinalComplete = Boolean((roleId === 2 || isSuperAdmin) && ep.completeChecklist);
+    const canFinalComplete = Boolean((isManagerOrAdminAssistant || isSuperAdmin) && ep.completeChecklist);
     const canCreateQuotation = Boolean((isManagerOrAdminAssistant || isSuperAdmin) && typeof onNavigate === "function");
 
     const [activeSection, setActiveSection] = useState("checklists"); // "checklists" | "templates"
@@ -1938,6 +1938,16 @@ export default function Checklists({
                                                 <StatusBadge
                                                     status={cl.status}
                                                 />
+                                                {(cl.approved_by_name || cl.completed_by_name) && (
+                                                    <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 1, fontSize: 10.5, color: "#475569" }}>
+                                                        {cl.approved_by_name && (
+                                                            <span>Approved by <strong style={{ color: "#1E293B" }}>{cl.approved_by_name}</strong></span>
+                                                        )}
+                                                        {cl.completed_by_name && (
+                                                            <span>Completed by <strong style={{ color: "#047857" }}>{cl.completed_by_name}</strong></span>
+                                                        )}
+                                                    </div>
+                                                )}
                                                 {cl.status === "Partially Approved" && !cl.is_ocular_inspection && (
                                                     <div style={{ marginTop: 4 }}>
                                                         <span
@@ -1947,13 +1957,15 @@ export default function Checklists({
                                                                 fontWeight: 600,
                                                                 padding: "1px 7px",
                                                                 borderRadius: 999,
-                                                                background: cl.has_quotation ? "#DCFCE7" : "#FEF3C7",
-                                                                color: cl.has_quotation ? "#15803D" : "#B45309",
+                                                                background: cl.has_quotation || cl.has_ac_unit_order ? "#DCFCE7" : "#FEF3C7",
+                                                                color: cl.has_quotation || cl.has_ac_unit_order ? "#15803D" : "#B45309",
                                                             }}
                                                         >
                                                             {cl.has_quotation
                                                                 ? `Quoted (${cl.quotation?.document_number || "Ready"})`
-                                                                : "Quotation Required"}
+                                                                : cl.has_ac_unit_order
+                                                                  ? "Deliver & Install Order"
+                                                                  : "Quotation Required"}
                                                         </span>
                                                     </div>
                                                 )}
@@ -2004,7 +2016,7 @@ export default function Checklists({
                                                         <WrenchIcon size={12} color="#FFFFFF" />
                                                         <span>
                                                             {cl.status === "Partially Approved" && canFinalApprove
-                                                                ? cl.has_quotation || cl.is_ocular_inspection
+                                                                ? cl.has_quotation || cl.is_ocular_inspection || cl.has_ac_unit_order
                                                                     ? "Review & Approve"
                                                                     : "Quote & Approve"
                                                                 : cl.status === "Partially Completed" && canFinalComplete
@@ -2123,7 +2135,8 @@ export default function Checklists({
                             const isCompletedStatus = clStatus === "Completed";
                             const canApproveNow =
                                 managingChecklist.has_quotation ||
-                                managingChecklist.is_ocular_inspection;
+                                managingChecklist.is_ocular_inspection ||
+                                managingChecklist.has_ac_unit_order;
 
                             const bannerBg = isApprovedStatus
                                 ? "#EFF6FF"
@@ -2209,14 +2222,28 @@ export default function Checklists({
                                                           : `Partially approved${managingChecklist.partially_approved_by_name ? ` by ${managingChecklist.partially_approved_by_name}` : ""}. Awaiting Manager / Admin Assistant quotation & final approval.`
                                                       : isApprovedStatus
                                                         ? canPartialComplete
-                                                            ? "Booking is In-Progress. Verify returned tools & materials, then partially complete for Manager review."
-                                                            : "Booking is In-Progress. Awaiting Tools Man return verification."
+                                                            ? `Approved${managingChecklist.approved_by_name ? ` by ${managingChecklist.approved_by_name}` : ""}. Verify returned tools & materials, then partially complete.`
+                                                            : `Approved${managingChecklist.approved_by_name ? ` by ${managingChecklist.approved_by_name}` : ""}. Awaiting Tools Man return verification.`
                                                         : isPartialCompleteStatus
                                                           ? canFinalComplete
                                                               ? `Partially completed${managingChecklist.partially_completed_by_name ? ` by ${managingChecklist.partially_completed_by_name}` : ""}. Review returns and declare fully complete.`
-                                                              : `Partially completed${managingChecklist.partially_completed_by_name ? ` by ${managingChecklist.partially_completed_by_name}` : ""}. Awaiting Manager final completion.`
-                                                          : "Checklist completed."}
+                                                              : `Partially completed${managingChecklist.partially_completed_by_name ? ` by ${managingChecklist.partially_completed_by_name}` : ""}. Awaiting Manager / Admin Assistant final completion.`
+                                                          : `Checklist completed.${managingChecklist.approved_by_name ? ` Approved by ${managingChecklist.approved_by_name}.` : ""}${managingChecklist.completed_by_name ? ` Completed by ${managingChecklist.completed_by_name}.` : ""}`}
                                             </span>
+                                            {(managingChecklist.approved_by_name || managingChecklist.completed_by_name) && (
+                                                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4, fontSize: 11, color: "#334155" }}>
+                                                    {managingChecklist.approved_by_name && (
+                                                        <span style={{ background: "#EFF6FF", border: "1px solid #BFDBFE", color: "#1E40AF", padding: "1px 8px", borderRadius: 999, fontWeight: 600 }}>
+                                                            Fully Approved by: {managingChecklist.approved_by_name}
+                                                        </span>
+                                                    )}
+                                                    {managingChecklist.completed_by_name && (
+                                                        <span style={{ background: "#ECFDF5", border: "1px solid #A7F3D0", color: "#065F46", padding: "1px 8px", borderRadius: 999, fontWeight: 600 }}>
+                                                            Fully Completed by: {managingChecklist.completed_by_name}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
 
                                         {/* Stage 1: Tools Man / Super Admin Partially Approve button */}

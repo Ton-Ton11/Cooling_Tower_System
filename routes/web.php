@@ -30,6 +30,7 @@ use App\Http\Controllers\AdminAssistant\AdminAssistantAnnouncementController;
 use App\Http\Controllers\AdminAssistant\AdminAssistantInventoryController;
 use App\Http\Controllers\AdminAssistant\AdminAssistantItemOrderController;
 use App\Http\Controllers\AdminAssistant\AdminAssistantOcularController;
+use App\Http\Controllers\AdminAssistant\AdminAssistantBookingController;
 
 use App\Http\Controllers\ToolsMan\ToolsManDashboardController;
 use App\Http\Controllers\ToolsMan\ToolsManInventoryController;
@@ -128,12 +129,14 @@ Route::prefix('super-admin')
         Route::controller(SuperAdminBookingController::class)->group(function () {
             Route::get('/bookings', 'bookingsIndex')->name('bookings.index');
             Route::patch('/bookings/{bookingId}/approve', 'approveBooking')->name('bookings.approve');
+            Route::match(['post', 'patch'], '/bookings/{bookingId}/reschedule', 'rescheduleBooking')->name('bookings.reschedule');
             Route::match(['post', 'patch'], '/bookings/{bookingId}/complete', 'completeBooking')->name('bookings.complete');
             Route::patch('/bookings/{bookingId}/invalidate-turnover', 'invalidateTurnover')->name('bookings.invalidate-turnover');
             Route::post('/bookings/{bookingId}/failed-booking/review', 'reviewFailedBooking')->name('bookings.failed.review');
             Route::post('/bookings/{bookingId}/report', 'reportBooking')->name('bookings.report');
             Route::post('/bookings/{bookingId}/report/confirm', 'confirmReportReview')->name('bookings.report.confirm');
             Route::post('/unit-orders/{orderId}/confirm', 'confirmUnitOrder')->name('unit-orders.confirm');
+            Route::post('/unit-orders/{orderId}/schedule-installation', 'scheduleUnitOrderInstallation')->name('unit-orders.schedule-installation');
         });
 
         // ─── Disabled Booking Dates ───
@@ -265,6 +268,10 @@ Route::prefix('super-admin')
             Route::match(['post', 'patch'], '/ocular-inspections/{bookingId}/recommendations/{recommendationId}', 'updateRecommendation')->name('ocular.recommendations.update');
             Route::delete('/ocular-inspections/{bookingId}/recommendations/{recommendationId}', 'destroyRecommendation')->name('ocular.recommendations.destroy');
             Route::post('/ocular-inspections/{bookingId}/submit', 'submitToCustomer')->name('ocular.submit');
+            Route::get('/unit-orders', 'unitOrdersIndex')->name('ocular.unit-orders.index');
+            Route::post('/unit-orders/{orderId}/review-down-payment', 'reviewDownPayment')->name('ocular.unit-orders.review-down-payment');
+            Route::post('/unit-orders/{orderId}/undo-down-payment-review', 'undoDownPaymentReview')->name('ocular.unit-orders.undo-down-payment-review');
+            Route::post('/ocular-inspections/unit-orders/{orderId}/schedule-installation', 'scheduleInstallation')->name('ocular.unit-orders.schedule-installation');
         });
 
         // ─── Spare Parts ───
@@ -368,6 +375,8 @@ Route::prefix('super-admin')
         Route::controller(CalendarSummaryController::class)->group(function () {
             Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
             Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+            Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('calendar-summary.technician-status.store');
+            Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('calendar-summary.technician-status.destroy');
         });
     });
 
@@ -387,11 +396,21 @@ Route::prefix('manager')
         Route::controller(ManagerBookingController::class)->group(function () {
             Route::get('/bookings', 'bookingsIndex')->name('bookings.index');
             Route::patch('/bookings/{bookingId}/approve', 'approveBooking')->name('bookings.approve');
+            Route::match(['post', 'patch'], '/bookings/{bookingId}/reschedule', 'rescheduleBooking')->name('bookings.reschedule');
             Route::match(['post', 'patch'], '/bookings/{bookingId}/complete', 'completeBooking')->name('bookings.complete');
             Route::patch('/bookings/{bookingId}/invalidate-turnover', 'invalidateTurnover')->name('bookings.invalidate-turnover');
             Route::post('/bookings/{bookingId}/failed-booking/review', 'reviewFailedBooking')->name('bookings.failed.review');
             Route::post('/bookings/{bookingId}/report', 'reportBooking')->name('bookings.report');
             Route::post('/unit-orders/{orderId}/confirm', 'confirmUnitOrder')->name('unit-orders.confirm');
+            Route::post('/unit-orders/{orderId}/schedule-installation', 'scheduleUnitOrderInstallation')->name('unit-orders.schedule-installation');
+        });
+
+        Route::controller(AdminAssistantOcularController::class)->group(function () {
+            Route::get('/ocular-inspections', 'index')->name('ocular.index');
+            Route::get('/unit-orders', 'unitOrdersIndex')->name('ocular.unit-orders.index');
+            Route::post('/unit-orders/{orderId}/review-down-payment', 'reviewDownPayment')->name('ocular.unit-orders.review-down-payment');
+            Route::post('/unit-orders/{orderId}/undo-down-payment-review', 'undoDownPaymentReview')->name('ocular.unit-orders.undo-down-payment-review');
+            Route::post('/ocular-inspections/unit-orders/{orderId}/schedule-installation', 'scheduleInstallation')->name('ocular.unit-orders.schedule-installation');
         });
 
         // ─── Business Customer Verification ───
@@ -516,6 +535,8 @@ Route::prefix('manager')
         Route::controller(CalendarSummaryController::class)->group(function () {
             Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
             Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+            Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('calendar-summary.technician-status.store');
+            Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('calendar-summary.technician-status.destroy');
         });
     });
 
@@ -530,6 +551,18 @@ Route::prefix('admin-assistant')
         Route::controller(AdminAssistantDashboardController::class)->group(function () {
             Route::get('/dashboard', 'dashboard')->name('dashboard');
             Route::get('/dashboard/data', 'dashboardData')->name('dashboard.data');
+        });
+
+        Route::controller(AdminAssistantBookingController::class)->group(function () {
+            Route::get('/bookings', 'bookingsIndex')->name('bookings.index');
+            Route::patch('/bookings/{bookingId}/approve', 'approveBooking')->name('bookings.approve');
+            Route::match(['post', 'patch'], '/bookings/{bookingId}/reschedule', 'rescheduleBooking')->name('bookings.reschedule');
+            Route::post('/unit-orders/{orderId}/confirm', 'confirmUnitOrder')->name('unit-orders.confirm');
+            Route::post('/unit-orders/{orderId}/schedule-installation', 'scheduleUnitOrderInstallation')->name('unit-orders.schedule-installation');
+        });
+
+        Route::controller(DisabledBookingDateController::class)->group(function () {
+            Route::get('/disabled-dates', 'index')->name('disabled-dates.index');
         });
 
         Route::controller(AdminAssistantStaffController::class)->group(function () {
@@ -633,6 +666,10 @@ Route::prefix('admin-assistant')
             Route::match(['post', 'patch'], '/ocular-inspections/{bookingId}/recommendations/{recommendationId}', 'updateRecommendation')->name('ocular.recommendations.update');
             Route::delete('/ocular-inspections/{bookingId}/recommendations/{recommendationId}', 'destroyRecommendation')->name('ocular.recommendations.destroy');
             Route::post('/ocular-inspections/{bookingId}/submit', 'submitToCustomer')->name('ocular.submit');
+            Route::get('/unit-orders', 'unitOrdersIndex')->name('ocular.unit-orders.index');
+            Route::post('/unit-orders/{orderId}/review-down-payment', 'reviewDownPayment')->name('ocular.unit-orders.review-down-payment');
+            Route::post('/unit-orders/{orderId}/undo-down-payment-review', 'undoDownPaymentReview')->name('ocular.unit-orders.undo-down-payment-review');
+            Route::post('/ocular-inspections/unit-orders/{orderId}/schedule-installation', 'scheduleInstallation')->name('ocular.unit-orders.schedule-installation');
         });
 
         Route::controller(ToolChecklistController::class)->group(function () {
@@ -646,6 +683,8 @@ Route::prefix('admin-assistant')
             Route::patch('/checklists/{checklistId}/items/{itemId}/status', 'updateToolStatus')->name('checklists.items.status');
             Route::patch('/checklists/{checklistId}/items/batch-status', 'batchUpdateToolStatus')->name('checklists.items.batch-status');
             Route::post('/checklists/{checklistId}/items/{itemId}/return-material', 'returnMaterial')->name('checklists.items.return-material');
+            Route::post('/checklists/{checklistId}/complete', 'complete')->name('checklists.complete');
+            Route::post('/checklists/{checklistId}/undo-complete', 'undoComplete')->name('checklists.undo-complete');
             Route::get('/available-catalog', 'availableCatalog')->name('available-catalog');
         });
 
@@ -705,6 +744,8 @@ Route::prefix('admin-assistant')
         Route::controller(CalendarSummaryController::class)->group(function () {
             Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
             Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+            Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('calendar-summary.technician-status.store');
+            Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('calendar-summary.technician-status.destroy');
         });
     });
 
@@ -846,6 +887,8 @@ Route::prefix('technician')
         Route::controller(CalendarSummaryController::class)->group(function () {
             Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
             Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+            Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('calendar-summary.technician-status.store');
+            Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('calendar-summary.technician-status.destroy');
         });
     });
 
@@ -919,6 +962,8 @@ Route::prefix('head-technician')
         Route::controller(CalendarSummaryController::class)->group(function () {
             Route::get('/calendar-summary', 'index')->name('calendar-summary.index');
             Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('calendar-summary.forecasts.update');
+            Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('calendar-summary.technician-status.store');
+            Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('calendar-summary.technician-status.destroy');
         });
     });
 
@@ -948,6 +993,9 @@ Route::prefix('customer')
             Route::patch('/bookings/{bookingId}/cancel', 'cancel')->name('bookings.cancel');
             Route::post('/bookings/{bookingId}/quotation-response', 'respondQuotation')->name('bookings.quotation-response');
             Route::post('/bookings/{bookingId}/ac-unit-order', 'storeAcUnitOrder')->name('bookings.ac-unit-order');
+            Route::get('/unit-orders', 'unitOrdersIndex')->name('unit-orders.index');
+            Route::post('/unit-orders/{orderId}/resubmit-down-payment', 'resubmitAcUnitOrderDownPayment')->name('unit-orders.resubmit-down-payment');
+            Route::post('/unit-orders/{orderId}/fulfillment', 'selectAcUnitOrderFulfillment')->name('unit-orders.fulfillment');
         });
 
         Route::controller(CustomerItemOrderController::class)->group(function () {
@@ -1015,6 +1063,8 @@ Route::middleware(['auth', 'role:1,2,3,5,7'])
     ->group(function () {
         Route::get('/calendar-summary', 'index')->name('shared.calendar-summary.index');
         Route::patch('/calendar-summary/forecasts/{forecastId}', 'updateForecastDate')->name('shared.calendar-summary.forecasts.update');
+        Route::post('/calendar-summary/technician-status', 'storeTechnicianStatus')->name('shared.calendar-summary.technician-status.store');
+        Route::delete('/calendar-summary/technician-status/{id}', 'destroyTechnicianStatus')->name('shared.calendar-summary.technician-status.destroy');
     });
 
 // ══════════════════════════════════════════════════════════════════

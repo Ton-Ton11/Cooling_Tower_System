@@ -11,6 +11,7 @@ import StaffAccounts from "../Pages/Shared/StaffAccounts";
 import MaterialsTools from "../Pages/Shared/MaterialsTools";
 import Checklists from "../Pages/Shared/Checklists";
 import AcUnits from "../Pages/Shared/AcUnits";
+import AcUnitOrders from "../Pages/Shared/AcUnitOrders";
 import SalesRecords from "../Pages/Shared/SalesRecords";
 import Documents from "../Pages/Shared/Documents";
 import Announcements from "../Pages/Shared/Announcements";
@@ -259,6 +260,15 @@ function Shell() {
                 currentUser={currentUser}
                 onNavigate={onNavigate}
                 navMeta={navMeta}
+            />
+        ),
+        ac_unit_orders: (
+            <AcUnitOrders
+                key={`superadmin-unit-orders-${navNonce}`}
+                addToast={addToast}
+                onDataChanged={handleDataChanged}
+                endpoints={SUPER_ADMIN_ENDPOINTS}
+                onNavigate={onNavigate}
             />
         ),
         acunits: (

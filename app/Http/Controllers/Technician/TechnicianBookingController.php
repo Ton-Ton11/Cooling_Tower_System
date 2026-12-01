@@ -779,7 +779,9 @@ class TechnicianBookingController extends TechnicianBaseController
             }
         }
 
-        $isBookingFeeWaived = ! empty($serviceDetails['booking_fee_waived']) || ($linkedItemOrder !== null);
+        $isBookingFeeWaived = ! empty($serviceDetails['booking_fee_waived'])
+            || ($linkedItemOrder !== null)
+            || ($linkedUnitOrder !== null);
         $installationFee = (float) $validated['total_service_price'];
         $downPayment = $isBookingFeeWaived ? 0.00 : (float) ($booking->booking_fee ?? 50.00);
 

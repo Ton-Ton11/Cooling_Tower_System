@@ -612,6 +612,15 @@ abstract class SuperAdminBaseController extends Controller
 
     protected function techniciansCollection(): Collection
     {
+        $statusByTech = collect();
+        if (\Illuminate\Support\Facades\Schema::hasTable('technician_status_schedules')) {
+            $statusByTech = \App\Models\TechnicianStatusSchedule::query()
+                ->active()
+                ->orderByDesc('id')
+                ->get()
+                ->groupBy('technician_id');
+        }
+
         return $this->staffBaseQuery()
             ->whereIn('users.role_id', [5, 7])
             ->where(function ($query) {
@@ -619,9 +628,15 @@ abstract class SuperAdminBaseController extends Controller
             })
             ->orderBy('users.last_name')
             ->get()
-            ->map(function ($tech) {
+            ->map(function ($tech) use ($statusByTech) {
+                $tid = (int) $tech->user_id;
+                $schedules = ($statusByTech->get($tid) ?? collect())
+                    ->map(fn ($s) => $s->toSummaryArray())
+                    ->values()
+                    ->all();
+
                 return [
-                    'user_id' => (int) $tech->user_id,
+                    'user_id' => $tid,
                     'role_id' => (int) $tech->role_id,
                     'role_name' => $tech->role_name ?? 'Technician',
                     'given_name' => $tech->given_name,
@@ -629,6 +644,7 @@ abstract class SuperAdminBaseController extends Controller
                     'last_name' => $tech->last_name,
                     'full_name' => $this->formatName($tech->given_name, $tech->middle_name, $tech->last_name),
                     'certificate_expiry' => $tech->certificate_expiry,
+                    'status_schedules' => $schedules,
                 ];
             })
             ->values();
@@ -663,57 +679,136 @@ abstract class SuperAdminBaseController extends Controller
             return collect();
         }
 
+        $techNamesById = DB::table('users')
+            ->whereIn('role_id', [5, 7])
+            ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
+            ->mapWithKeys(fn ($t) => [
+                (int) $t->user_id => $this->formatName($t->given_name, $t->middle_name, $t->last_name),
+            ]);
+
         return DB::table('ac_unit_orders as o')
             ->join('users as c', 'c.user_id', '=', 'o.client_id')
             ->join('ac_units_inventory as u', 'u.ac_unit_id', '=', 'o.ac_unit_id')
+            ->leftJoin('bookings as ob', 'ob.booking_id', '=', 'o.ocular_booking_id')
+            ->leftJoin('bookings as ib', 'ib.booking_id', '=', 'o.installation_booking_id')
+            ->leftJoin('users as dp_rev', 'dp_rev.user_id', '=', 'o.down_payment_reviewed_by')
             ->select([
                 'o.*',
                 'c.given_name as client_given_name',
                 'c.middle_name as client_middle_name',
                 'c.last_name as client_last_name',
+                'c.email as client_email',
                 'c.contact_number as client_contact_number',
                 'c.address as client_address',
+                'c.account_type as client_account_type',
+                'c.company_name as client_company_name',
                 'u.brand as unit_brand',
                 'u.model as unit_model',
                 'u.serial_number as unit_serial_number',
                 'u.horsepower as unit_horsepower',
                 'u.ac_type as unit_ac_type',
                 'u.motor_type as unit_motor_type',
+                'u.status as unit_inventory_status',
                 'u.image_path as unit_image_path',
                 'u.warranty_period as unit_warranty_period',
+                'ob.lead_technician_id as ocular_lead_tech_id',
+                'ob.assigned_tech_id as ocular_assigned_tech_id',
+                'ob.service_details as ocular_service_details',
+                'ib.scheduled_date as installation_scheduled_date',
+                'ib.booking_status as installation_booking_status',
+                'dp_rev.given_name as dp_rev_given_name',
+                'dp_rev.middle_name as dp_rev_middle_name',
+                'dp_rev.last_name as dp_rev_last_name',
             ])
             ->orderByDesc('o.order_id')
             ->get()
-            ->map(function ($o) {
+            ->map(function ($o) use ($techNamesById) {
+                $clientName = $this->formatName($o->client_given_name, $o->client_middle_name, $o->client_last_name);
+                $reviewerName = ! empty($o->dp_rev_given_name) || ! empty($o->dp_rev_last_name)
+                    ? $this->formatName($o->dp_rev_given_name, $o->dp_rev_middle_name, $o->dp_rev_last_name)
+                    : null;
+                $ocularLeadId = $o->ocular_lead_tech_id ?: ($o->ocular_assigned_tech_id ?: null);
+                if (! $ocularLeadId && ! empty($o->ocular_service_details)) {
+                    $obDetails = is_string($o->ocular_service_details)
+                        ? (json_decode($o->ocular_service_details, true) ?: [])
+                        : (array) $o->ocular_service_details;
+                    foreach (($obDetails['ocular_personnel'] ?? []) as $p) {
+                        $pRole = (int) ($p['role_id'] ?? 0);
+                        if (in_array($pRole, [5, 7], true) || ($p['personnel_role'] ?? '') === 'technician') {
+                            $ocularLeadId = (int) ($p['user_id'] ?? 0) ?: null;
+                            if ($ocularLeadId) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                $ocularLeadId = $ocularLeadId ? (int) $ocularLeadId : null;
+                $ocularLeadName = $ocularLeadId ? ($techNamesById->get($ocularLeadId) ?? "Technician #{$ocularLeadId}") : null;
+
+                $dpAmount = (float) ($o->down_payment_amount ?? 0);
+                $remBal = (float) ($o->remaining_unit_balance ?? 0);
+                $canUndoReview = in_array((string) $o->order_status, ['Pending Fulfillment Selection', 'Down Payment Rejected'], true)
+                    && empty($o->fulfillment_type)
+                    && empty($o->installation_booking_id);
+
                 return [
                     'order_id' => (int) $o->order_id,
                     'ocular_booking_id' => $o->ocular_booking_id ? (int) $o->ocular_booking_id : null,
                     'installation_booking_id' => $o->installation_booking_id ? (int) $o->installation_booking_id : null,
+                    'installation_scheduled_date' => $o->installation_scheduled_date ?? null,
+                    'installation_booking_status' => $o->installation_booking_status ?? null,
+                    'ocular_lead_technician_id' => $ocularLeadId,
+                    'ocular_lead_technician_name' => $ocularLeadName,
                     'client_id' => (int) $o->client_id,
-                    'client_name' => $this->formatName($o->client_given_name, $o->client_middle_name, $o->client_last_name),
+                    'client_name' => $clientName,
+                    'customer_name' => $clientName,
+                    'client_email' => $o->client_email ?? null,
+                    'client_account_type' => $o->client_account_type ?? 'individual',
+                    'client_company_name' => $o->client_company_name ?? null,
                     'client_contact_number' => $o->contact_number ?: $o->client_contact_number,
+                    'client_address' => $o->client_address ?? null,
                     'delivery_address' => $o->delivery_address ?: $o->client_address,
                     'ac_unit_id' => (int) $o->ac_unit_id,
                     'brand' => $o->unit_brand,
+                    'unit_brand' => $o->unit_brand,
                     'model' => $o->unit_model,
+                    'unit_model' => $o->unit_model,
                     'serial_number' => $o->unit_serial_number,
                     'horsepower' => (float) ($o->unit_horsepower ?? 0),
+                    'unit_horsepower' => (float) ($o->unit_horsepower ?? 0),
                     'ac_type' => $o->unit_ac_type,
+                    'unit_ac_type' => $o->unit_ac_type,
                     'motor_type' => $o->unit_motor_type ?? 'Inverter',
-                    'unit_image_url' => $o->unit_image_path ? asset('storage/' . $o->unit_image_path) : null,
-                    'warranty_period' => (int) ($o->unit_warranty_period ?? 12),
+                    'unit_inventory_status' => $o->unit_inventory_status ?? null,
+                    'unit_image_url' => self::formatStorageUrl($o->unit_image_path),
+                    'warranty_period' => (int) ($o->unit_warranty_period ?? 0),
                     'quantity' => (int) ($o->quantity ?? 1),
                     'unit_price' => (float) ($o->unit_price ?? 0),
                     'total_unit_price' => (float) ($o->total_unit_price ?? 0),
-                    'down_payment_amount' => (float) ($o->down_payment_amount ?? 7000),
-                    'remaining_unit_balance' => (float) ($o->remaining_unit_balance ?? 0),
+                    'down_payment_amount' => $dpAmount,
+                    'down_payment' => $dpAmount,
+                    'remaining_unit_balance' => $remBal,
+                    'remaining_balance' => $remBal,
                     'delivery_fee' => (float) ($o->delivery_fee ?? 0),
                     'installation_fee' => (float) ($o->installation_fee ?? 0),
                     'payment_method' => $o->payment_method,
                     'fulfillment_type' => $o->fulfillment_type,
+                    'warranty_waiver_acknowledged' => (bool) ($o->warranty_waiver_acknowledged ?? false),
+                    'warranty_waiver_acknowledged_at' => $o->warranty_waiver_acknowledged_at ?? null,
                     'reference_number' => $o->reference_number,
-                    'down_payment_receipt_url' => $o->down_payment_receipt_path ? asset('storage/' . $o->down_payment_receipt_path) : null,
-                    'manager_receipt_url' => $o->manager_receipt_path ? asset('storage/' . $o->manager_receipt_path) : null,
+                    'payment_reference' => $o->reference_number,
+                    'sender_name' => $o->sender_name ?? null,
+                    'payment_sender_name' => $o->sender_name ?? null,
+                    'sender_number' => $o->sender_number ?? null,
+                    'payment_sender_number' => $o->sender_number ?? null,
+                    'down_payment_receipt_url' => self::formatStorageUrl($o->down_payment_receipt_path),
+                    'down_payment_status' => $o->down_payment_status ?? 'Pending Review',
+                    'down_payment_reviewed_by' => $o->down_payment_reviewed_by ? (int) $o->down_payment_reviewed_by : null,
+                    'down_payment_reviewed_by_name' => $reviewerName,
+                    'down_payment_reviewed_at' => $o->down_payment_reviewed_at ?? null,
+                    'down_payment_review_notes' => $o->down_payment_review_notes ?? null,
+                    'can_undo_down_payment_review' => $canUndoReview,
+                    'manager_receipt_url' => self::formatStorageUrl($o->manager_receipt_path),
                     'installation_fee_forfeited' => (bool) ($o->installation_fee_forfeited ?? false),
                     'order_status' => $o->order_status,
                     'confirmed_at' => $o->confirmed_at,
@@ -874,10 +969,22 @@ abstract class SuperAdminBaseController extends Controller
         $bookingIds = $rows->pluck('booking_id')->filter()->unique()->all();
         $latestChecklistByBooking = collect();
         if (! empty($bookingIds) && \Illuminate\Support\Facades\Schema::hasTable('tool_checklists')) {
-            $latestChecklistByBooking = DB::table('tool_checklists')
-                ->whereIn('booking_id', $bookingIds)
-                ->orderByDesc('checklist_id')
-                ->get(['checklist_id', 'booking_id', 'status'])
+            $latestChecklistByBooking = DB::table('tool_checklists as tc')
+                ->leftJoin('users as app_u', 'app_u.user_id', '=', 'tc.approved_by')
+                ->leftJoin('users as comp_u', 'comp_u.user_id', '=', 'tc.completed_by')
+                ->whereIn('tc.booking_id', $bookingIds)
+                ->orderByDesc('tc.checklist_id')
+                ->get([
+                    'tc.checklist_id',
+                    'tc.booking_id',
+                    'tc.status',
+                    'app_u.given_name as app_given',
+                    'app_u.middle_name as app_middle',
+                    'app_u.last_name as app_last',
+                    'comp_u.given_name as comp_given',
+                    'comp_u.middle_name as comp_middle',
+                    'comp_u.last_name as comp_last',
+                ])
                 ->groupBy('booking_id')
                 ->map(fn ($items) => $items->first());
         }
@@ -1151,6 +1258,25 @@ abstract class SuperAdminBaseController extends Controller
                 }
             }
 
+            $effectiveStatus = $row->booking_status;
+            if ($isOcular && $latestChecklist && $latestChecklist->status === 'Completed' && ! in_array($effectiveStatus, ['Completed', 'Cancelled'], true)) {
+                $effectiveStatus = 'Completed';
+                DB::table('bookings')
+                    ->where('booking_id', (int) $row->booking_id)
+                    ->whereNotIn('booking_status', ['Completed', 'Cancelled'])
+                    ->update([
+                        'booking_status' => 'Completed',
+                        'service_order_status' => 'Completed',
+                        'updated_at' => now(),
+                    ]);
+            }
+            $clApprovedByName = $latestChecklist && (! empty($latestChecklist->app_given) || ! empty($latestChecklist->app_last))
+                ? $this->formatName($latestChecklist->app_given, $latestChecklist->app_middle, $latestChecklist->app_last)
+                : ($serviceDetails['checklist_approved_by_name'] ?? null);
+            $clCompletedByName = $latestChecklist && (! empty($latestChecklist->comp_given) || ! empty($latestChecklist->comp_last))
+                ? $this->formatName($latestChecklist->comp_given, $latestChecklist->comp_middle, $latestChecklist->comp_last)
+                : ($serviceDetails['checklist_completed_by_name'] ?? null);
+
             return [
                 'booking_id' => (int) $row->booking_id,
                 'client_id' => (int) $row->client_id,
@@ -1201,7 +1327,7 @@ abstract class SuperAdminBaseController extends Controller
                 'preferred_arrival_time' => $row->scheduled_date ? Carbon::parse($row->scheduled_date)->format('h:i A') : ($serviceDetails['preferred_arrival_time'] ?? null),
                 'rate_type' => $serviceDetails['rate_type'] ?? null,
                 'is_differential' => (bool) ($serviceDetails['is_differential'] ?? false),
-                'booking_status' => $row->booking_status,
+                'booking_status' => $effectiveStatus,
                 'quotation_status' => $row->quotation_status ?? ($isOcular ? 'Not Applicable' : 'Pending Assessment'),
                 'failed_booking' => $serviceDetails['failed_booking'] ?? null,
                 'is_free_booking' => $isOcular || ! empty($serviceDetails['booking_fee_waived']) || ! empty($serviceDetails['item_order_id']),
@@ -1231,6 +1357,8 @@ abstract class SuperAdminBaseController extends Controller
                 'payment_proofs' => $paymentProofs,
                 'checklist_id' => $latestChecklist ? (int) $latestChecklist->checklist_id : null,
                 'checklist_status' => $latestChecklist->status ?? null,
+                'checklist_approved_by_name' => $clApprovedByName,
+                'checklist_completed_by_name' => $clCompletedByName,
                 'service_report' => $row->service_report_id ? [
                     'report_id' => (int) $row->service_report_id,
                     'status' => $row->service_report_status,
@@ -1377,7 +1505,20 @@ abstract class SuperAdminBaseController extends Controller
                             $q->orWhereIn('ac_unit_id', $acUnitIds);
                         }
                     })
-                    ->get(['order_id', 'ocular_booking_id', 'installation_booking_id', 'ac_unit_id']);
+                    ->get([
+                        'order_id',
+                        'ocular_booking_id',
+                        'installation_booking_id',
+                        'ac_unit_id',
+                        'unit_price',
+                        'down_payment_amount',
+                        'down_payment_status',
+                        'remaining_unit_balance',
+                        'delivery_fee',
+                        'installation_fee',
+                        'fulfillment_type',
+                        'order_status',
+                    ]);
 
                 $acOrderIds = $acOrders->pluck('order_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
                 if (! empty($acOrderIds)) {
@@ -1413,6 +1554,26 @@ abstract class SuperAdminBaseController extends Controller
             }
         }
 
+        $acOrdersForSales = collect();
+        if (\Illuminate\Support\Facades\Schema::hasTable('ac_unit_orders') && ($bookingIds->isNotEmpty() || $salesByBookingId->isNotEmpty())) {
+            $acUnitIdsAll = $salesByBookingId->pluck('ac_unit_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+            $acOrdersForSales = DB::table('ac_unit_orders')
+                ->whereNotIn('order_status', ['Cancelled'])
+                ->where(function ($q) use ($bookingIds, $acUnitIdsAll) {
+                    if ($bookingIds->isNotEmpty()) {
+                        $q->whereIn('ocular_booking_id', $bookingIds)
+                            ->orWhereIn('installation_booking_id', $bookingIds);
+                    }
+                    if (! empty($acUnitIdsAll)) {
+                        $q->orWhereIn('ac_unit_id', $acUnitIdsAll);
+                    }
+                })
+                ->orderByDesc('order_id')
+                ->get();
+        }
+        $acOrdersByInstallBooking = $acOrdersForSales->whereNotNull('installation_booking_id')->keyBy('installation_booking_id');
+        $acOrdersByOcularBooking = $acOrdersForSales->whereNotNull('ocular_booking_id')->keyBy('ocular_booking_id');
+
         return $rows->map(function ($row) use (
             $salesByBookingId,
             $paymentsByBooking,
@@ -1423,7 +1584,9 @@ abstract class SuperAdminBaseController extends Controller
             $defaultManager,
             $receiptsByBookingId,
             $receiptsByItemOrderId,
-            $receiptsByAcOrderId
+            $receiptsByAcOrderId,
+            $acOrdersByInstallBooking,
+            $acOrdersByOcularBooking
         ) {
             $invSale = $salesByBookingId->get($row->booking_id);
             $serviceName = (string) ($row->service_name ?? '');
@@ -1619,15 +1782,77 @@ abstract class SuperAdminBaseController extends Controller
                 : ($isForSaleRecord ? 'Admin Assistant' : 'Manager');
             $managedByDisplay = "{$managedByName} ({$managedByRole})";
 
-            // Profit calculation
+            // Profit & AC Unit Order financial reconciliation (zero double-counting between DP row and Final Settlement row)
+            $linkedInstallOrder = $acOrdersByInstallBooking->get((int) $row->booking_id);
+            $linkedOcularOrder = $acOrdersByOcularBooking->get((int) $row->booking_id);
+            $matchedAcOrder = $linkedInstallOrder ?: $linkedOcularOrder;
+
+            $isDeliverAndInstallRow = $linkedInstallOrder !== null;
+            $isStandaloneOrderRow = ! $isDeliverAndInstallRow
+                && $linkedOcularOrder !== null
+                && in_array((string) ($linkedOcularOrder->fulfillment_type ?? ''), ['pickup', 'delivery'], true);
+            $isAcDownPaymentRow = ! $isDeliverAndInstallRow
+                && $linkedOcularOrder !== null
+                && ! ($isStandaloneOrderRow && $linkedOcularOrder->order_status === 'Completed');
+
+            $orderUnitPrice = $matchedAcOrder ? (float) ($matchedAcOrder->unit_price ?? 0) : ($invSale ? (float) $invSale->unit_price : 0.0);
+            $orderDownPayment = $matchedAcOrder ? (float) ($matchedAcOrder->down_payment_amount ?? 0) : $downPaymentCredited;
+            $orderDeliveryFee = $matchedAcOrder
+                ? (float) ($turnover['delivery_fee'] ?? $matchedAcOrder->delivery_fee ?? 0)
+                : (float) ($turnover['delivery_fee'] ?? 0);
+            $orderInstallationFee = $isDeliverAndInstallRow
+                ? (float) ($turnover['installation_fee'] ?? ($matchedAcOrder->installation_fee > 0 ? $matchedAcOrder->installation_fee : $basePrice))
+                : 0.0;
+            $orderFinalPayment = 0.0;
+            $orderGrandTotal = $amountPaid;
+
             $costPrice = $invSale ? (float) $invSale->cost_price : 0.0;
             $qty = $invSale ? (int) ($invSale->quantity ?: 1) : 1;
-            if ($invSale) {
+
+            if ($isDeliverAndInstallRow) {
+                $remUnitBal = max(0.0, round($orderUnitPrice - $orderDownPayment, 2));
+                $isOrderSettled = $turnoverVerified
+                    || in_array($row->booking_status, ['Partially Completed', 'Completed'], true)
+                    || ($linkedInstallOrder->order_status === 'Completed');
+                $orderFinalPayment = $isOrderSettled
+                    ? ($amountTurnedOver > 0 ? $amountTurnedOver : round($remUnitBal + $orderDeliveryFee + $orderInstallationFee, 2))
+                    : 0.0;
+                // Net cash collected on this final settlement row (DP is already counted on the Ocular DP row!)
+                $amountPaid = $isOrderSettled ? $orderFinalPayment : 0.0;
+                $downPaymentCredited = $orderDownPayment;
+                $orderGrandTotal = round($orderDownPayment + ($orderFinalPayment > 0 ? $orderFinalPayment : ($remUnitBal + $orderDeliveryFee + $orderInstallationFee)), 2);
+                $profit = $isOrderSettled
+                    ? round(($orderUnitPrice - $costPrice) + $orderDeliveryFee + $orderInstallationFee - $consumedSparePartsCapital, 2)
+                    : 0.0;
+            } elseif ($isStandaloneOrderRow && $linkedOcularOrder->order_status === 'Completed') {
+                // Both DP and final balance were recorded on the same ocular_booking_id — sum Paid rows so DP isn't dropped
+                $paidSumOnBooking = (float) ($paymentsByBooking->get($row->booking_id) ?? collect())
+                    ->where('payment_status', 'Paid')
+                    ->sum('amount_paid');
+                $remUnitBal = max(0.0, round($orderUnitPrice - $orderDownPayment, 2));
+                $orderFinalPayment = round($remUnitBal + $orderDeliveryFee, 2);
+                $orderGrandTotal = round($orderUnitPrice + $orderDeliveryFee, 2);
+                $amountPaid = $paidSumOnBooking > 0 ? $paidSumOnBooking : $orderGrandTotal;
+                $downPaymentCredited = $orderDownPayment;
+                $profit = round(($orderUnitPrice - $costPrice) + $orderDeliveryFee, 2);
+            } elseif ($isAcDownPaymentRow) {
+                $dpIsApproved = ($linkedOcularOrder->down_payment_status ?? '') === 'Approved'
+                    || ! in_array((string) ($linkedOcularOrder->order_status ?? ''), ['Pending Down Payment Review', 'Down Payment Rejected'], true);
+                $amountPaid = $dpIsApproved ? $orderDownPayment : 0.0;
+                $orderFinalPayment = 0.0;
+                $orderGrandTotal = round($orderUnitPrice + $orderDeliveryFee + (float) ($linkedOcularOrder->installation_fee ?? 0), 2);
+                $profit = 0.0;
+            } elseif ($invSale) {
                 $profit = (float) $invSale->profit;
+                $orderGrandTotal = $amountPaid;
             } elseif ($saleType === 'service') {
                 $profit = max(0.0, round($amountPaid - $consumedSparePartsCapital, 2));
+                $orderInstallationFee = str_contains(strtolower($serviceName), 'install') ? $basePrice : 0.0;
+                $orderFinalPayment = $amountTurnedOver > 0 ? $amountTurnedOver : $amountPaid;
+                $orderGrandTotal = $amountPaid;
             } else {
                 $profit = round($amountPaid - ($costPrice * $qty), 2);
+                $orderGrandTotal = $amountPaid;
             }
 
             $clientName = $invSale && ! empty($invSale->customer_name)
@@ -1738,6 +1963,15 @@ abstract class SuperAdminBaseController extends Controller
                 'amount_paid' => $amountPaid,
                 'amount_turned_over' => $amountTurnedOver,
                 'down_payment_credited' => $downPaymentCredited,
+                'ac_unit_order_id' => $matchedAcOrder ? (int) $matchedAcOrder->order_id : null,
+                'fulfillment_type' => $matchedAcOrder->fulfillment_type ?? null,
+                'is_deliver_and_install' => $isDeliverAndInstallRow,
+                'is_ac_down_payment_row' => $isAcDownPaymentRow,
+                'down_payment_amount' => $orderDownPayment,
+                'delivery_fee' => $orderDeliveryFee,
+                'installation_fee' => $orderInstallationFee,
+                'final_payment_amount' => $orderFinalPayment,
+                'grand_total' => $orderGrandTotal,
                 'turnover_verified' => $turnoverVerified,
                 'turnover_payment_method' => $turnover['payment_method'] ?? null,
                 'turnover_reference_number' => $turnover['reference_number'] ?? null,
@@ -2253,6 +2487,635 @@ abstract class SuperAdminBaseController extends Controller
         ]);
     }
 
+    protected function pushUserNotification(int $userId, string $type, string $title, string $message, array $extra = []): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('notifications') || $userId <= 0) {
+            return;
+        }
+
+        try {
+            DB::table('notifications')->insert([
+                'id' => (string) \Illuminate\Support\Str::uuid(),
+                'type' => $type,
+                'notifiable_type' => \App\Models\User::class,
+                'notifiable_id' => $userId,
+                'data' => json_encode(array_merge([
+                    'title' => $title,
+                    'message' => $message,
+                ], $extra)),
+                'read_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Non-fatal notification insert
+        }
+    }
+
+    protected function syncBookingTechnicianScheduleRows(int $bookingId, array $technicianIds, Carbon $startDateTime): ?int
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('schedule')) {
+            return null;
+        }
+
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $technicianIds))));
+        DB::table('schedule')->where('scheduled_booking_id', $bookingId)->delete();
+
+        $firstScheduleId = null;
+        $endDateTime = $startDateTime->copy()->addHours(2);
+        foreach ($cleanIds as $tid) {
+            $sid = DB::table('schedule')->insertGetId([
+                'technician_id' => $tid,
+                'scheduled_booking_id' => $bookingId,
+                'start_time' => $startDateTime->toDateTimeString(),
+                'end_time' => $endDateTime->toDateTimeString(),
+            ], 'schedule_id');
+            if ($firstScheduleId === null) {
+                $firstScheduleId = (int) $sid;
+            }
+        }
+
+        return $firstScheduleId;
+    }
+
+    /**
+     * Schedule a Deliver & Install booking for an AC Unit Order in 'Awaiting Installation Schedule'.
+     * Shared across Super Admin (1), Manager (2), and Admin Assistant (3).
+     */
+    protected function handleScheduleUnitOrderInstallationAction(Request $request, int $orderId): array
+    {
+        \App\Http\Controllers\Customer\CustomerBookingController::ensurePrimaryServicesExist();
+        \App\Http\Controllers\Customer\CustomerBookingController::autoExpireIncompletePayments();
+
+        $order = DB::table('ac_unit_orders')->where('order_id', $orderId)->first();
+        if (! $order) {
+            abort(404, 'AC unit order not found.');
+        }
+
+        if (! in_array((string) $order->order_status, ['Awaiting Installation Schedule', 'Pending Installation Schedule'], true)) {
+            throw ValidationException::withMessages([
+                'order_status' => ["Order #{$orderId} is currently '{$order->order_status}' and is not awaiting an installation schedule."],
+            ]);
+        }
+
+        if ($order->fulfillment_type !== 'delivery_installation') {
+            throw ValidationException::withMessages([
+                'fulfillment_type' => ['Only Deliver & Install orders can be scheduled for installation.'],
+            ]);
+        }
+
+        $techRule = function () {
+            return Rule::exists('users', 'user_id')->where(function ($query) {
+                $query->whereIn('role_id', [5, 7])
+                    ->where(function ($inner) {
+                        $inner->whereNull('is_active')->orWhere('is_active', 1);
+                    });
+            });
+        };
+
+        $validated = $request->validate([
+            'scheduled_date' => ['required', 'date_format:Y-m-d'],
+            'preferred_time' => ['nullable', 'regex:/^\d{2}:\d{2}$/'],
+            'lead_technician_id' => ['nullable', 'integer', $techRule()],
+            'assistant_technician_id' => ['nullable', 'integer', $techRule()],
+            'additional_technician_ids' => ['nullable', 'array'],
+            'additional_technician_ids.*' => ['integer', $techRule()],
+            'override_unavailable' => ['nullable', 'boolean'],
+            'override_reason' => ['nullable', 'string', 'max:500'],
+            'delivery_fee' => ['nullable', 'numeric', 'min:0'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $tz = config('app.timezone', 'Asia/Manila');
+        $dateYmd = $validated['scheduled_date'];
+        $time24 = $validated['preferred_time'] ?? '08:00';
+        $schedCarbon = Carbon::createFromFormat('Y-m-d H:i', "{$dateYmd} {$time24}", $tz);
+        $todayYmd = Carbon::now($tz)->toDateString();
+
+        if ($dateYmd < $todayYmd) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ['Scheduled installation date cannot be in the past.'],
+            ]);
+        }
+
+        if ($schedCarbon->isSunday()) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ["{$dateYmd} falls on a Sunday (rest day). Please choose another date."],
+            ]);
+        }
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('disabled_booking_dates')) {
+            $disabledRow = \App\Models\DisabledBookingDate::whereDate('disabled_date', $dateYmd)->first();
+            if ($disabledRow) {
+                $reasonTxt = $disabledRow->reason ?: 'No operation / Holiday';
+                throw ValidationException::withMessages([
+                    'scheduled_date' => ["{$dateYmd} is disabled ({$reasonTxt}). Please select an open date."],
+                ]);
+            }
+        }
+
+        // Resolve original ocular inspecting technician
+        $ocularBooking = $order->ocular_booking_id
+            ? DB::table('bookings')->where('booking_id', (int) $order->ocular_booking_id)->first()
+            : null;
+        $ocularLeadId = null;
+        if ($ocularBooking) {
+            $ocularLeadId = $ocularBooking->lead_technician_id ?: ($ocularBooking->assigned_tech_id ?: null);
+            if (! $ocularLeadId && ! empty($ocularBooking->service_details)) {
+                $obDetails = is_string($ocularBooking->service_details)
+                    ? (json_decode($ocularBooking->service_details, true) ?: [])
+                    : (array) $ocularBooking->service_details;
+                foreach (($obDetails['ocular_personnel'] ?? []) as $p) {
+                    $pRole = (int) ($p['role_id'] ?? 0);
+                    if (in_array($pRole, [5, 7], true) || ($p['personnel_role'] ?? '') === 'technician') {
+                        $ocularLeadId = (int) ($p['user_id'] ?? 0) ?: null;
+                        if ($ocularLeadId) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        $overrideUnavailable = filter_var($request->input('override_unavailable', false), FILTER_VALIDATE_BOOLEAN);
+        $overrideReason = trim((string) ($validated['override_reason'] ?? ''));
+
+        // Lead Technician defaults to the original ocular inspecting technician, but staff can freely edit/change it.
+        $requestedLeadId = ! empty($validated['lead_technician_id']) ? (int) $validated['lead_technician_id'] : null;
+        $leadTechId = $requestedLeadId ?: ($ocularLeadId ? (int) $ocularLeadId : null);
+        if (! $leadTechId) {
+            throw ValidationException::withMessages([
+                'lead_technician_id' => ['Please select a Lead Technician for the installation.'],
+            ]);
+        }
+
+        $assistantTechId = ! empty($validated['assistant_technician_id']) ? (int) $validated['assistant_technician_id'] : null;
+        if ($assistantTechId !== null && $assistantTechId === $leadTechId) {
+            throw ValidationException::withMessages([
+                'assistant_technician_id' => ['Assistant Technician must be different from Lead Technician.'],
+            ]);
+        }
+
+        $additionalTechIds = collect($validated['additional_technician_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0 && $id !== $leadTechId && $id !== $assistantTechId)
+            ->unique()
+            ->values()
+            ->all();
+
+        $dateSummary = self::getDateScheduleSummary($dateYmd, null, false);
+        $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
+        $maxJobsPerDay = (int) config('booking_schedule.max_jobs_per_team_per_day', 1);
+
+        $allTechIds = array_values(array_unique(array_filter(array_merge([$leadTechId, $assistantTechId], $additionalTechIds))));
+        $slotsNeeded = max(1, (int) ceil(max(2, count($allTechIds)) / 2));
+        $projectedDailySlots = $dateSummary['fixed_slots']
+            + (int) ceil(($dateSummary['standard_assigned_techs_sum'] + max(2, count($allTechIds))) / 2);
+
+        if ($projectedDailySlots > $maxDailySlots) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ["All {$maxDailySlots} daily booking slots on {$dateYmd} are already full. Please select another date."],
+            ]);
+        }
+
+        $unavailableOnDate = $dateSummary['unavailable_technicians'] ?? \App\Models\TechnicianStatusSchedule::mapUnavailableOnDate($dateYmd);
+        $techUsers = DB::table('users')
+            ->whereIn('user_id', $allTechIds)
+            ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
+            ->keyBy('user_id');
+
+        $leadUser = $techUsers->get($leadTechId);
+        $leadName = $leadUser ? $this->formatName($leadUser->given_name, $leadUser->middle_name, $leadUser->last_name) : "Technician #{$leadTechId}";
+
+        if (isset($unavailableOnDate[$leadTechId])) {
+            $statusLbl = $unavailableOnDate[$leadTechId]['status'];
+            if (! ($overrideUnavailable && $overrideReason !== '')) {
+                throw ValidationException::withMessages([
+                    'lead_technician_id' => ["{$leadName} is marked as {$statusLbl} on {$dateYmd}. Choose another date or confirm an override with reason."],
+                ]);
+            }
+        }
+
+        if (in_array($leadTechId, $dateSummary['assigned_tech_ids'], true)) {
+            if (! ($overrideUnavailable && $overrideReason !== '')) {
+                throw ValidationException::withMessages([
+                    'lead_technician_id' => ["{$leadName} already has a job scheduled on {$dateYmd} (max {$maxJobsPerDay}/day). Choose another date or confirm an override with reason."],
+                ]);
+            }
+        }
+
+        $assistantName = null;
+        if ($assistantTechId !== null) {
+            $asstUser = $techUsers->get($assistantTechId);
+            $assistantName = $asstUser ? $this->formatName($asstUser->given_name, $asstUser->middle_name, $asstUser->last_name) : "Technician #{$assistantTechId}";
+
+            if (isset($unavailableOnDate[$assistantTechId])) {
+                $statusLbl = $unavailableOnDate[$assistantTechId]['status'];
+                throw ValidationException::withMessages([
+                    'assistant_technician_id' => ["{$assistantName} is marked as {$statusLbl} on {$dateYmd} and cannot be assigned."],
+                ]);
+            }
+
+            if (in_array($assistantTechId, $dateSummary['assigned_tech_ids'], true)) {
+                throw ValidationException::withMessages([
+                    'assistant_technician_id' => ["{$assistantName} already has a job scheduled on {$dateYmd}."],
+                ]);
+            }
+        }
+
+        $formattedAdditionalTechs = [];
+        foreach ($additionalTechIds as $extraId) {
+            $extraUser = $techUsers->get($extraId);
+            $extraName = $extraUser ? $this->formatName($extraUser->given_name, $extraUser->middle_name, $extraUser->last_name) : "Technician #{$extraId}";
+
+            if (isset($unavailableOnDate[$extraId])) {
+                $statusLbl = $unavailableOnDate[$extraId]['status'];
+                throw ValidationException::withMessages([
+                    'additional_technician_ids' => ["{$extraName} is marked as {$statusLbl} on {$dateYmd} and cannot be assigned."],
+                ]);
+            }
+
+            if (in_array($extraId, $dateSummary['assigned_tech_ids'], true)) {
+                throw ValidationException::withMessages([
+                    'additional_technician_ids' => ["{$extraName} already has a job scheduled on {$dateYmd}."],
+                ]);
+            }
+
+            $formattedAdditionalTechs[] = [
+                'user_id' => $extraId,
+                'full_name' => $extraName,
+                'role' => 'Additional Technician',
+            ];
+        }
+
+        $acUnit = DB::table('ac_units_inventory')->where('ac_unit_id', $order->ac_unit_id)->first();
+        $installServiceId = (int) (DB::table('services')->where('service_id', 1)->value('service_id')
+            ?: DB::table('services')->where('service_name', 'like', '%Install%')->value('service_id')
+            ?: 1);
+
+        $assignedRoster = [[
+            'user_id' => $leadTechId,
+            'full_name' => $leadName,
+            'role' => 'Lead Technician',
+            'team_id' => null,
+            'team_name' => null,
+        ]];
+        if ($assistantTechId !== null && $assistantName !== null) {
+            $assignedRoster[] = [
+                'user_id' => $assistantTechId,
+                'full_name' => $assistantName,
+                'role' => 'Assistant Technician',
+                'team_id' => null,
+                'team_name' => null,
+            ];
+        }
+        foreach ($formattedAdditionalTechs as $extraTech) {
+            $assignedRoster[] = [
+                'user_id' => $extraTech['user_id'],
+                'full_name' => $extraTech['full_name'],
+                'role' => 'Additional Technician',
+                'team_id' => null,
+                'team_name' => null,
+            ];
+        }
+
+        $hourInt = (int) substr($time24, 0, 2);
+        $isDifferential = ($hourInt >= 17 || $hourInt < 8);
+        $deliveryFee = isset($validated['delivery_fee']) && $validated['delivery_fee'] !== null
+            ? (float) $validated['delivery_fee']
+            : (float) ($order->delivery_fee > 0 ? $order->delivery_fee : 500.00);
+
+        $unitsData = [[
+            'unit_type' => $acUnit->ac_type ?? 'Wall-Mounted Split Type',
+            'motor_type' => $acUnit->motor_type ?? 'Inverter',
+            'brand' => $acUnit->brand ?? 'AC Unit',
+            'model_number' => $acUnit->model ?? '',
+            'serial_number' => $acUnit->serial_number ?? '',
+            'capacity_type' => 'hp',
+            'capacity' => ($acUnit->horsepower ?? 1.5) . ' HP',
+            'quantity' => (int) ($order->quantity ?? 1),
+            'unit_notes' => "Deliver & Install — AC Unit Order #{$orderId}",
+        ]];
+
+        $serviceDetails = [
+            'ac_unit_order_id' => (int) $orderId,
+            'ocular_booking_id' => $order->ocular_booking_id ? (int) $order->ocular_booking_id : null,
+            'company_supplied_unit' => true,
+            'booking_fee_waived' => true,
+            'unit_available' => 'Yes',
+            'preferred_arrival_time' => $schedCarbon->format('h:i A'),
+            'rate_type' => $isDifferential ? 'differential' : 'regular',
+            'is_differential' => $isDifferential,
+            'assigned_technicians' => $assignedRoster,
+            'additional_technicians' => $formattedAdditionalTechs,
+            'slots_consumed' => $slotsNeeded,
+            'ocular_lead_technician_id' => $ocularLeadId ? (int) $ocularLeadId : null,
+            'scheduled_by_staff_id' => (int) $request->user()->user_id,
+            'override_unavailable' => $overrideUnavailable,
+            'override_reason' => $overrideUnavailable ? $overrideReason : null,
+        ];
+
+        $actorId = (int) $request->user()->user_id;
+        $newBookingId = 0;
+
+        DB::transaction(function () use (
+            &$newBookingId,
+            $order,
+            $orderId,
+            $installServiceId,
+            $leadTechId,
+            $assistantTechId,
+            $additionalTechIds,
+            $actorId,
+            $schedCarbon,
+            $unitsData,
+            $serviceDetails,
+            $deliveryFee,
+            $validated,
+            $allTechIds
+        ) {
+            $newBookingId = DB::table('bookings')->insertGetId([
+                'client_id' => (int) $order->client_id,
+                'service_id' => $installServiceId,
+                'assigned_tech_id' => $leadTechId,
+                'lead_technician_id' => $leadTechId,
+                'assistant_technician_id' => $assistantTechId,
+                'assigned_team_id' => null,
+                'assigned_by' => $actorId,
+                'assigned_at' => now(),
+                'scheduled_date' => $schedCarbon->toDateTimeString(),
+                'booking_status' => 'Approved',
+                'service_payment_method' => $order->payment_method ?: 'Cash',
+                'quotation_status' => 'Accepted',
+                'service_order_status' => 'Scheduled',
+                'notes' => trim(($validated['notes'] ?? '') ?: "Deliver & Install scheduled for AC Unit Order #{$orderId}."),
+                'units_data' => json_encode($unitsData),
+                'service_details' => json_encode($serviceDetails),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], 'booking_id');
+
+            $this->syncBookingTechnicianScheduleRows($newBookingId, $allTechIds, $schedCarbon);
+
+            DB::table('ac_unit_orders')
+                ->where('order_id', $orderId)
+                ->update([
+                    'installation_booking_id' => $newBookingId,
+                    'delivery_fee' => $deliveryFee,
+                    'order_status' => 'Installation Scheduled',
+                    'updated_at' => now(),
+                ]);
+
+            $this->logActivity(
+                $actorId,
+                'DELIVER_INSTALL_SCHEDULED',
+                sprintf(
+                    'Scheduled Deliver & Install Booking #%d for AC Unit Order #%d on %s (Lead Tech #%d%s%s).',
+                    $newBookingId,
+                    $orderId,
+                    $schedCarbon->format('Y-m-d h:i A'),
+                    $leadTechId,
+                    $assistantTechId ? ", Assistant Tech #{$assistantTechId}" : '',
+                    count($additionalTechIds) > 0 ? ', Additional Techs: #' . implode(', #', $additionalTechIds) : ''
+                )
+            );
+        });
+
+        self::syncAutoStartForTechnicians($allTechIds);
+
+        $formattedWhen = $schedCarbon->format('M j, Y \a\t g:i A');
+        $this->pushUserNotification(
+            (int) $order->client_id,
+            'deliver_install_scheduled',
+            'Deliver & Install Schedule Confirmed',
+            "Your AC unit delivery & installation (Order #{$orderId}) is scheduled for {$formattedWhen}.",
+            ['order_id' => $orderId, 'booking_id' => $newBookingId]
+        );
+        foreach ($allTechIds as $tid) {
+            $this->pushUserNotification(
+                (int) $tid,
+                'job_assigned',
+                'Deliver & Install Assigned',
+                "You have been assigned to Deliver & Install Booking #{$newBookingId} on {$formattedWhen}.",
+                ['order_id' => $orderId, 'booking_id' => $newBookingId]
+            );
+        }
+
+        $createdRow = $this->bookingsBaseQuery()->where('bookings.booking_id', $newBookingId)->first();
+
+        return [
+            'message' => "Deliver & Install Booking #{$newBookingId} scheduled for {$formattedWhen}.",
+            'booking' => $createdRow ? $this->mapBookings(collect([$createdRow]))->first() : null,
+            'unit_orders' => $this->unitOrdersCollection(),
+        ];
+    }
+
+    /**
+     * Staff reschedule for active customer or Deliver & Install bookings.
+     * Shared across Super Admin (1), Manager (2), and Admin Assistant (3).
+     */
+    protected function handleRescheduleBookingAction(Request $request, int $bookingId): array
+    {
+        \App\Http\Controllers\Customer\CustomerBookingController::autoExpireIncompletePayments();
+
+        $booking = DB::table('bookings')->where('booking_id', $bookingId)->first();
+        if (! $booking) {
+            abort(404, 'Booking not found.');
+        }
+
+        if (in_array($booking->booking_status, ['Completed', 'Cancelled'], true)) {
+            throw ValidationException::withMessages([
+                'booking_id' => ['Completed or cancelled bookings cannot be rescheduled.'],
+            ]);
+        }
+
+        $validated = $request->validate([
+            'scheduled_date' => ['required', 'date_format:Y-m-d'],
+            'preferred_time' => ['nullable', 'regex:/^\d{2}:\d{2}$/'],
+            'reason' => ['nullable', 'string', 'max:500'],
+            'override_unavailable' => ['nullable', 'boolean'],
+            'override_reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $tz = config('app.timezone', 'Asia/Manila');
+        $prevCarbon = $booking->scheduled_date ? Carbon::parse($booking->scheduled_date, $tz) : Carbon::now($tz);
+        $dateYmd = $validated['scheduled_date'];
+        $time24 = $validated['preferred_time'] ?? $prevCarbon->format('H:i');
+        $newCarbon = Carbon::createFromFormat('Y-m-d H:i', "{$dateYmd} {$time24}", $tz);
+        $todayYmd = Carbon::now($tz)->toDateString();
+
+        if ($dateYmd < $todayYmd) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ['New scheduled date cannot be in the past.'],
+            ]);
+        }
+
+        if ($newCarbon->isSunday()) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ["{$dateYmd} falls on a Sunday (rest day). Please choose another date."],
+            ]);
+        }
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('disabled_booking_dates')) {
+            $disabledRow = \App\Models\DisabledBookingDate::whereDate('disabled_date', $dateYmd)->first();
+            if ($disabledRow) {
+                $reasonTxt = $disabledRow->reason ?: 'No operation / Holiday';
+                throw ValidationException::withMessages([
+                    'scheduled_date' => ["{$dateYmd} is disabled ({$reasonTxt}). Please select an open date."],
+                ]);
+            }
+        }
+
+        $serviceDetails = ! empty($booking->service_details)
+            ? (is_string($booking->service_details) ? (json_decode($booking->service_details, true) ?: []) : (array) $booking->service_details)
+            : [];
+
+        $assignedTechIds = self::extractAssignedTechnicianIdsFromRow($booking, $serviceDetails);
+        $isOcular = self::isOcularBookingRow($booking, $serviceDetails);
+
+        $dateSummary = self::getDateScheduleSummary($dateYmd, $bookingId, false);
+        $maxDailySlots = (int) config('booking_schedule.max_daily_slots', 5);
+        $maxJobsPerDay = (int) config('booking_schedule.max_jobs_per_team_per_day', 1);
+
+        $projectedSlots = ($isOcular || empty($assignedTechIds))
+            ? ($dateSummary['slots_used'] + 1)
+            : ($dateSummary['fixed_slots'] + (int) ceil(($dateSummary['standard_assigned_techs_sum'] + max(2, count($assignedTechIds))) / 2));
+
+        if ($projectedSlots > $maxDailySlots) {
+            throw ValidationException::withMessages([
+                'scheduled_date' => ["All {$maxDailySlots} daily slots on {$dateYmd} are already full. Please select another date."],
+            ]);
+        }
+
+        $overrideUnavailable = filter_var($request->input('override_unavailable', false), FILTER_VALIDATE_BOOLEAN);
+        $overrideReason = trim((string) ($validated['override_reason'] ?? ''));
+        $unavailableOnDate = $dateSummary['unavailable_technicians'] ?? \App\Models\TechnicianStatusSchedule::mapUnavailableOnDate($dateYmd);
+
+        if (! empty($assignedTechIds)) {
+            $techUsers = DB::table('users')
+                ->whereIn('user_id', $assignedTechIds)
+                ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
+                ->keyBy('user_id');
+
+            foreach ($assignedTechIds as $tid) {
+                $tu = $techUsers->get($tid);
+                $tName = $tu ? $this->formatName($tu->given_name, $tu->middle_name, $tu->last_name) : "Technician #{$tid}";
+
+                if (isset($unavailableOnDate[$tid]) && ! ($overrideUnavailable && $overrideReason !== '')) {
+                    $stLabel = $unavailableOnDate[$tid]['status'];
+                    throw ValidationException::withMessages([
+                        'scheduled_date' => ["Assigned technician {$tName} is marked as {$stLabel} on {$dateYmd}. Choose another date or reassign."],
+                    ]);
+                }
+
+                if (in_array((int) $tid, $dateSummary['assigned_tech_ids'], true) && ! ($overrideUnavailable && $overrideReason !== '')) {
+                    throw ValidationException::withMessages([
+                        'scheduled_date' => ["Assigned technician {$tName} already has another job on {$dateYmd} (max {$maxJobsPerDay}/day)."],
+                    ]);
+                }
+            }
+        }
+
+        $hourInt = (int) substr($time24, 0, 2);
+        $isDifferential = ($hourInt >= 17 || $hourInt < 8);
+        $serviceDetails['preferred_arrival_time'] = $newCarbon->format('h:i A');
+        $serviceDetails['rate_type'] = $isDifferential ? 'differential' : 'regular';
+        $serviceDetails['is_differential'] = $isDifferential;
+        unset(
+            $serviceDetails['reschedule_notice_by_manager'],
+            $serviceDetails['reschedule_notice_original_date'],
+            $serviceDetails['reschedule_notice_blocked_period']
+        );
+
+        $reason = trim((string) ($validated['reason'] ?? 'Rescheduled by staff'));
+        $actorId = (int) $request->user()->user_id;
+        $nextStatus = $booking->booking_status === 'Reschedule Notice'
+            ? (! empty($assignedTechIds) ? 'Approved' : 'Pending')
+            : $booking->booking_status;
+
+        DB::transaction(function () use (
+            $bookingId,
+            $booking,
+            $prevCarbon,
+            $newCarbon,
+            $serviceDetails,
+            $reason,
+            $actorId,
+            $assignedTechIds,
+            $nextStatus
+        ) {
+            DB::table('bookings')
+                ->where('booking_id', $bookingId)
+                ->update([
+                    'scheduled_date' => $newCarbon->toDateTimeString(),
+                    'booking_status' => $nextStatus,
+                    'service_details' => json_encode($serviceDetails),
+                    'updated_at' => now(),
+                ]);
+
+            $scheduleId = ! empty($assignedTechIds)
+                ? $this->syncBookingTechnicianScheduleRows($bookingId, $assignedTechIds, $newCarbon)
+                : null;
+
+            if (\Illuminate\Support\Facades\Schema::hasTable('reschedule_bookings')) {
+                DB::table('reschedule_bookings')->insert([
+                    'booking_id' => $bookingId,
+                    'client_id' => (int) $booking->client_id,
+                    'schedule_id' => $scheduleId,
+                    'previous_scheduled_date' => $prevCarbon->toDateTimeString(),
+                    'new_scheduled_date' => $newCarbon->toDateTimeString(),
+                    'reschedule_reason' => $reason ?: 'Rescheduled by staff',
+                    'reschedule_fee' => 0.00,
+                    'payment_id' => null,
+                    'status' => 'Approved',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            $this->logActivity(
+                $actorId,
+                'BOOKING_RESCHEDULED_BY_STAFF',
+                sprintf(
+                    'Rescheduled Booking #%d from %s to %s (%s).',
+                    $bookingId,
+                    $prevCarbon->format('Y-m-d h:i A'),
+                    $newCarbon->format('Y-m-d h:i A'),
+                    $reason ?: 'Staff schedule update'
+                )
+            );
+        });
+
+        if (! empty($assignedTechIds)) {
+            self::syncAutoStartForTechnicians($assignedTechIds);
+        }
+
+        $formattedWhen = $newCarbon->format('M j, Y \a\t g:i A');
+        $this->pushUserNotification(
+            (int) $booking->client_id,
+            'booking_rescheduled',
+            'Booking Schedule Updated',
+            "Booking #{$bookingId} has been rescheduled to {$formattedWhen}.",
+            ['booking_id' => $bookingId]
+        );
+        foreach ($assignedTechIds as $tid) {
+            $this->pushUserNotification(
+                (int) $tid,
+                'booking_rescheduled',
+                'Job Schedule Updated',
+                "Booking #{$bookingId} has been moved to {$formattedWhen}.",
+                ['booking_id' => $bookingId]
+            );
+        }
+
+        $updated = $this->bookingsBaseQuery()->where('bookings.booking_id', $bookingId)->first();
+
+        return [
+            'message' => "Booking #{$bookingId} rescheduled to {$formattedWhen}.",
+            'data' => $updated ? $this->mapBookings(collect([$updated]))->first() : null,
+        ];
+    }
+
     protected function formatName(?string $givenName, ?string $middleName, ?string $lastName): string
     {
         return trim(implode(' ', array_filter([$givenName, $middleName, $lastName])));
@@ -2433,6 +3296,18 @@ abstract class SuperAdminBaseController extends Controller
                 ]);
             }
 
+            $unavailableOnDate = \App\Models\TechnicianStatusSchedule::mapUnavailableOnDate($targetDateYmd);
+            foreach ($personnelIds as $pid) {
+                if (isset($unavailableOnDate[$pid])) {
+                    $st = $staffRows->get($pid);
+                    $fullName = $st ? $this->formatName($st->given_name, $st->middle_name, $st->last_name) : "Technician #{$pid}";
+                    $unavailStatus = $unavailableOnDate[$pid]['status'];
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'ocular_personnel_ids' => ["{$fullName} is marked as {$unavailStatus} on {$targetDateYmd} and cannot be assigned."],
+                    ]);
+                }
+            }
+
             $ocularPersonnel = [];
             $assignedTechIds = [];
             foreach ($personnelIds as $pid) {
@@ -2580,6 +3455,13 @@ abstract class SuperAdminBaseController extends Controller
                 ->groupBy('team_id');
         }
 
+        $isDeliverAndInstallBooking = ! empty($serviceDetails['ac_unit_order_id'])
+            || (\Illuminate\Support\Facades\Schema::hasTable('ac_unit_orders')
+                && DB::table('ac_unit_orders')
+                    ->where('installation_booking_id', $bookingId)
+                    ->whereNotIn('order_status', ['Cancelled'])
+                    ->exists());
+
         if ((empty($leadTechId) || empty($assistantTechId)) && $teamId) {
             $team = $teamsById->get($teamId);
             $teamMemberIds = ($membersByTeamId->get($teamId) ?? collect())
@@ -2590,16 +3472,16 @@ abstract class SuperAdminBaseController extends Controller
             $assistantTechId = $assistantTechId ?: collect($teamMemberIds)->first(fn ($id) => (int) $id !== (int) $leadTechId);
         }
 
-        if (empty($leadTechId) || empty($assistantTechId)) {
+        if (empty($leadTechId) || (! $isDeliverAndInstallBooking && empty($assistantTechId))) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'lead_technician_id' => ['Please assign a two-person technician team (Lead Technician & Assistant Technician) or select an active formed team with at least 2 members.'],
             ]);
         }
 
         $leadTechId = (int) $leadTechId;
-        $assistantTechId = (int) $assistantTechId;
+        $assistantTechId = ! empty($assistantTechId) ? (int) $assistantTechId : null;
 
-        if ($leadTechId === $assistantTechId) {
+        if ($assistantTechId !== null && $leadTechId === $assistantTechId) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'assistant_technician_id' => ['The Lead and Assistant must be two different technicians.'],
             ]);
@@ -2608,7 +3490,7 @@ abstract class SuperAdminBaseController extends Controller
         // Ensure additional individual technicians do not duplicate Lead or Assistant
         $additionalIndividualIds = array_values(array_filter(
             $rawAdditionalTechIds,
-            fn ($id) => $id !== $leadTechId && $id !== $assistantTechId
+            fn ($id) => $id !== $leadTechId && ($assistantTechId === null || $id !== $assistantTechId)
         ));
 
         // Expand any additional formed teams into their member technician IDs
@@ -2659,15 +3541,16 @@ abstract class SuperAdminBaseController extends Controller
             }
         }
 
-        $allAssignedTechIds = array_values(array_unique(array_merge(
+        $allAssignedTechIds = array_values(array_unique(array_filter(array_merge(
             [$leadTechId, $assistantTechId],
             $primaryExtraMemberIds,
             $additionalTeamMemberIds,
             $additionalIndividualIds
-        )));
+        ))));
 
-        // Odd technician addition (e.g. +1, +3, +5, +7, +9) or odd total technicians automatically triggers temporary disband for this day only
-        $isOddAdditionalCount = (count($additionalIndividualIds) % 2 === 1) || (count($allAssignedTechIds) % 2 === 1);
+        // Odd technician addition (e.g. +1, +3, +5, +7, +9) or odd total technicians (>= 3) automatically triggers temporary disband for this day only
+        $isOddAdditionalCount = (count($additionalIndividualIds) % 2 === 1)
+            || (count($allAssignedTechIds) >= 3 && count($allAssignedTechIds) % 2 === 1);
         if ($isOddAdditionalCount) {
             // Convert any selected primary/additional teams into individual technicians for this day
             $teamId = null;
@@ -2720,13 +3603,31 @@ abstract class SuperAdminBaseController extends Controller
             ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
             ->keyBy('user_id');
 
+        $unavailableOnTargetDate = \App\Models\TechnicianStatusSchedule::mapUnavailableOnDate($targetDateYmd);
+        $overrideUnavailable = filter_var($request->input('override_unavailable', false), FILTER_VALIDATE_BOOLEAN);
+        $overrideReason = trim((string) $request->input('override_reason', ''));
+
         foreach ($allAssignedTechIds as $tId) {
+            if (isset($unavailableOnTargetDate[(int) $tId])) {
+                $tUser = $techUsers->get($tId);
+                $tName = $tUser ? $this->formatName($tUser->given_name, $tUser->middle_name, $tUser->last_name) : "Technician #{$tId}";
+                $statusLabel = $unavailableOnTargetDate[(int) $tId]['status'];
+                if (! ($isDeliverAndInstallBooking && (int) $tId === $leadTechId && $overrideUnavailable && $overrideReason !== '')) {
+                    $fieldKey = ((int) $tId === $assistantTechId) ? 'assistant_technician_id' : 'lead_technician_id';
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        $fieldKey => ["{$tName} is marked as {$statusLabel} on {$targetDateYmd} and cannot be assigned."],
+                    ]);
+                }
+            }
+
             if (in_array((int) $tId, $dateSummary['assigned_tech_ids'], true)) {
                 $tUser = $techUsers->get($tId);
                 $tName = $tUser ? $this->formatName($tUser->given_name, $tUser->middle_name, $tUser->last_name) : "Technician #{$tId}";
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'lead_technician_id' => ["{$tName} already has a job assigned on {$targetDateYmd}. Each technician can only be assigned {$maxJobsPerDay} job per day."],
-                ]);
+                if (! ($isDeliverAndInstallBooking && (int) $tId === $leadTechId && $overrideUnavailable && $overrideReason !== '')) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'lead_technician_id' => ["{$tName} already has a job assigned on {$targetDateYmd}. Each technician can only be assigned {$maxJobsPerDay} job per day."],
+                    ]);
+                }
             }
         }
 
@@ -2745,14 +3646,16 @@ abstract class SuperAdminBaseController extends Controller
                 'team_id' => $teamId,
                 'team_name' => $primaryTeamName,
             ],
-            [
+        ];
+        if ($assistantTechId !== null) {
+            $assignedTechRoster[] = [
                 'user_id' => $assistantTechId,
                 'full_name' => $formatTechName($assistantTechId),
                 'role' => 'Assistant Technician',
                 'team_id' => $teamId,
                 'team_name' => $primaryTeamName,
-            ],
-        ];
+            ];
+        }
 
         $formattedAdditionalTeams = [];
         foreach ($additionalTeamsPayload as $et) {
@@ -3012,13 +3915,11 @@ abstract class SuperAdminBaseController extends Controller
             'installation_fee' => ['nullable', 'numeric', 'min:0'],
             'verification_notes' => ['nullable', 'string', 'max:1000'],
             'purchase_receipt_image' => [
-                $linkedOrder && empty($linkedOrder->manager_receipt_path) ? 'required' : 'nullable',
+                'nullable',
                 'image',
                 'mimes:jpeg,png,jpg,webp',
                 'max:8192',
             ],
-        ], [
-            'purchase_receipt_image.required' => 'Please upload a picture of the purchase receipt to confirm that the customer successfully bought the AC unit.',
         ]);
 
         $receiptPath = null;
@@ -3050,7 +3951,12 @@ abstract class SuperAdminBaseController extends Controller
             : (isset($turnover['net_collected']) ? (float) $turnover['net_collected'] : null);
 
         $totalServicePrice = (float) ($validated['installation_fee'] ?? ($turnover['total_service_price'] ?? ($booking->base_price ?? 0.0)));
-        $isFeeWaived = ! empty($serviceDetails['booking_fee_waived']) || ($linkedItemOrderForCalc !== null);
+        if ($linkedOrder && isset($turnover['installation_fee']) && ! isset($validated['installation_fee'])) {
+            $totalServicePrice = (float) $turnover['installation_fee'];
+        }
+        $isFeeWaived = ! empty($serviceDetails['booking_fee_waived'])
+            || ($linkedItemOrderForCalc !== null)
+            || ($linkedOrder !== null);
         $downPayment = isset($turnover['reservation_down_payment'])
             ? (float) $turnover['reservation_down_payment']
             : ($isFeeWaived ? 0.00 : (float) ($booking->service?->booking_fee ?? 50.00));
@@ -3331,6 +4237,7 @@ abstract class SuperAdminBaseController extends Controller
         $forecasting = app(\App\Services\ForecastingService::class);
         if ($linkedOrder) {
             $forecasting->activateAcUnitWarrantyForecast((int) $linkedOrder->ac_unit_id, [
+                'warranty_tiers_snapshot' => $linkedOrder->warranty_tiers_snapshot ?? null,
                 'customer_name' => $defaultClientName,
                 'customer_contact' => $clientUser->contact_number ?? $linkedOrder->contact_number,
                 'warranty_start_date' => now()->toDateString(),
@@ -3402,6 +4309,15 @@ abstract class SuperAdminBaseController extends Controller
                 'updated_at' => now(),
             ]);
 
+        $warrantyService = app(\App\Services\WarrantyTierService::class);
+        $snapshotRaw = $order->warranty_tiers_snapshot ?? ($acUnit->warranty_tiers ?? null);
+        $legacyMonths = $snapshotRaw === null ? (int) ($acUnit->warranty_period ?? 0) : null;
+        $resolvedTiers = $warrantyService->resolveStoredTiers($snapshotRaw, $legacyMonths);
+        $hasUnitWarranty = ! empty($resolvedTiers);
+        $resolvedWarrantyMonths = $hasUnitWarranty
+            ? max(1, $warrantyService->computeMaxDurationMonths($resolvedTiers))
+            : 0;
+
         if (\Illuminate\Support\Facades\Schema::hasTable('inventory_sales')) {
             $existingSale = DB::table('inventory_sales')
                 ->where('sale_type', 'ac_unit')
@@ -3432,7 +4348,8 @@ abstract class SuperAdminBaseController extends Controller
                 'customer_name' => $customerName,
                 'customer_contact' => $customerContact,
                 'customer_address' => $customerAddress,
-                'warranty_period' => max(1, (int) ($acUnit->warranty_period ?: 12)),
+                'warranty_period' => $resolvedWarrantyMonths,
+                'warranty_status' => $hasUnitWarranty ? 'Active' : 'Not Applicable',
                 'sold_by' => $managerId,
                 'sold_by_name' => $managerName,
                 'notes' => sprintf(
@@ -3444,6 +4361,9 @@ abstract class SuperAdminBaseController extends Controller
                 'sold_at' => now(),
                 'updated_at' => now(),
             ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('inventory_sales', 'warranty_tiers_snapshot')) {
+                $salePayload['warranty_tiers_snapshot'] = json_encode($resolvedTiers);
+            }
 
             if ($existingSale) {
                 DB::table('inventory_sales')->where('sale_id', $existingSale->sale_id)->update($salePayload);
@@ -3579,6 +4499,7 @@ abstract class SuperAdminBaseController extends Controller
 
         $forecasting = app(\App\Services\ForecastingService::class);
         $forecasting->activateAcUnitWarrantyForecast((int) $order->ac_unit_id, [
+            'warranty_tiers_snapshot' => $order->warranty_tiers_snapshot ?? null,
             'customer_name' => $clientName,
             'customer_contact' => $order->contact_number ?: ($clientUser->contact_number ?? null),
             'warranty_start_date' => now()->toDateString(),
@@ -4289,6 +5210,16 @@ abstract class SuperAdminBaseController extends Controller
     }
 
     /**
+     * Completed Ocular Inspections release their daily booking slot and technician assignment
+     * once tools are returned and the checklist is completed.
+     */
+    public static function isCompletedOcularBookingRow(object $row, ?array $serviceDetails = null): bool
+    {
+        return self::isOcularBookingRow($row, $serviceDetails)
+            && strcasecmp((string) ($row->booking_status ?? ''), 'Completed') === 0;
+    }
+
+    /**
      * Compute slots used, assigned technician/team IDs, and temporary team disband flag for a single date.
      *
      * @return array{slots_used:int,fixed_slots:int,standard_assigned_techs_sum:int,assigned_tech_ids:array<int>,assigned_team_ids:array<int>,teams_disbanded:bool}
@@ -4329,6 +5260,10 @@ abstract class SuperAdminBaseController extends Controller
                 ? (is_string($r->service_details) ? (json_decode($r->service_details, true) ?: []) : (array) $r->service_details)
                 : [];
 
+            if (self::isCompletedOcularBookingRow($r, $details)) {
+                continue;
+            }
+
             $isApprovedActive = ! in_array($r->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
             $isOcular = self::isOcularBookingRow($r, $details);
             $techIds = self::extractAssignedTechnicianIdsFromRow($r, $details);
@@ -4358,6 +5293,7 @@ abstract class SuperAdminBaseController extends Controller
             'assigned_tech_ids' => array_values(array_unique($assignedTechIds)),
             'assigned_team_ids' => array_values(array_unique($assignedTeamIds)),
             'teams_disbanded' => $teamsDisbanded,
+            'unavailable_technicians' => \App\Models\TechnicianStatusSchedule::mapUnavailableOnDate($dateYmd),
         ];
     }
 
@@ -4379,6 +5315,10 @@ abstract class SuperAdminBaseController extends Controller
             $details = ! empty($b->service_details)
                 ? (is_string($b->service_details) ? (json_decode($b->service_details, true) ?: []) : (array) $b->service_details)
                 : [];
+
+            if (self::isCompletedOcularBookingRow($b, $details)) {
+                continue;
+            }
 
             $isApprovedActive = ! in_array($b->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
             $isOcular = self::isOcularBookingRow($b, $details);

@@ -22,9 +22,14 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
 
     protected const RECOMMENDED_MOTOR_TYPES = OcularInspectionService::RECOMMENDED_MOTOR_TYPES;
 
+    protected function authorizeOcularStaff(Request $request): void
+    {
+        abort_unless($request->user() && in_array((int) $request->user()->role_id, [1, 2, 3], true), 403);
+    }
+
     public function index(Request $request): JsonResponse
     {
-        $this->authorizeRole($request);
+        $this->authorizeOcularStaff($request);
 
         $currentUserId = (int) $request->user()->user_id;
 
@@ -70,49 +75,8 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
 
         $ordersByOcular = collect();
         if (! empty($bookingIds) && Schema::hasTable('ac_unit_orders')) {
-            $ordersByOcular = DB::table('ac_unit_orders')
-                ->leftJoin('ac_units_inventory', 'ac_units_inventory.ac_unit_id', '=', 'ac_unit_orders.ac_unit_id')
-                ->whereIn('ac_unit_orders.ocular_booking_id', $bookingIds)
-                ->orderByDesc('ac_unit_orders.order_id')
-                ->select([
-                    'ac_unit_orders.*',
-                    'ac_units_inventory.brand',
-                    'ac_units_inventory.model',
-                    'ac_units_inventory.serial_number',
-                    'ac_units_inventory.horsepower',
-                    'ac_units_inventory.ac_type',
-                    'ac_units_inventory.motor_type',
-                    'ac_units_inventory.status as unit_inventory_status',
-                    'ac_units_inventory.image_path as unit_image_path',
-                ])
-                ->get()
-                ->map(fn ($o) => [
-                    'order_id'                => (int) $o->order_id,
-                    'ocular_booking_id'       => $o->ocular_booking_id ? (int) $o->ocular_booking_id : null,
-                    'installation_booking_id' => $o->installation_booking_id ? (int) $o->installation_booking_id : null,
-                    'ac_unit_id'              => (int) $o->ac_unit_id,
-                    'brand'                   => $o->brand,
-                    'model'                   => $o->model,
-                    'serial_number'           => $o->serial_number,
-                    'horsepower'              => $o->horsepower !== null ? (float) $o->horsepower : null,
-                    'ac_type'                 => $o->ac_type,
-                    'motor_type'              => $o->motor_type,
-                    'unit_inventory_status'   => $o->unit_inventory_status,
-                    'unit_image_url'          => self::formatStorageUrl($o->unit_image_path),
-                    'quantity'                => (int) $o->quantity,
-                    'unit_price'              => (float) $o->unit_price,
-                    'total_unit_price'        => (float) $o->total_unit_price,
-                    'down_payment_amount'     => (float) $o->down_payment_amount,
-                    'remaining_unit_balance'  => (float) $o->remaining_unit_balance,
-                    'delivery_fee'            => (float) $o->delivery_fee,
-                    'installation_fee'        => (float) $o->installation_fee,
-                    'payment_method'          => $o->payment_method,
-                    'fulfillment_type'        => $o->fulfillment_type,
-                    'order_status'            => $o->order_status,
-                    'manager_receipt_url'     => self::formatStorageUrl($o->manager_receipt_path),
-                    'confirmed_at'            => $o->confirmed_at,
-                    'created_at'              => $o->created_at,
-                ])
+            $ordersByOcular = $this->unitOrdersCollection()
+                ->whereIn('ocular_booking_id', $bookingIds)
                 ->groupBy('ocular_booking_id');
         }
 
@@ -121,12 +85,24 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
         if (! empty($bookingIds) && Schema::hasTable('tool_checklists')) {
             $checklistRows = DB::table('tool_checklists')
                 ->leftJoin('users as creator', 'creator.user_id', '=', 'tool_checklists.technician_id')
+                ->leftJoin('users as part_approver', 'part_approver.user_id', '=', 'tool_checklists.partially_approved_by')
+                ->leftJoin('users as approver', 'approver.user_id', '=', 'tool_checklists.approved_by')
+                ->leftJoin('users as part_completer', 'part_completer.user_id', '=', 'tool_checklists.partially_completed_by')
+                ->leftJoin('users as completer', 'completer.user_id', '=', 'tool_checklists.completed_by')
                 ->whereIn('tool_checklists.booking_id', $bookingIds)
                 ->orderByDesc('tool_checklists.checklist_id')
                 ->get([
                     'tool_checklists.*',
                     'creator.given_name as creator_given_name',
                     'creator.last_name as creator_last_name',
+                    'part_approver.given_name as pa_given_name',
+                    'part_approver.last_name as pa_last_name',
+                    'approver.given_name as app_given_name',
+                    'approver.last_name as app_last_name',
+                    'part_completer.given_name as pc_given_name',
+                    'part_completer.last_name as pc_last_name',
+                    'completer.given_name as comp_given_name',
+                    'completer.last_name as comp_last_name',
                 ]);
 
             $clIds = $checklistRows->pluck('checklist_id')->all();
@@ -173,7 +149,11 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
                 'status'          => $cl->status,
                 'notes'           => $cl->notes,
                 'created_at'      => $cl->created_at,
+                'partially_approved_by_name' => trim(($cl->pa_given_name ?? '') . ' ' . ($cl->pa_last_name ?? '')) ?: null,
+                'approved_by_name' => trim(($cl->app_given_name ?? '') . ' ' . ($cl->app_last_name ?? '')) ?: null,
                 'approved_at'     => $cl->approved_at,
+                'partially_completed_by_name' => trim(($cl->pc_given_name ?? '') . ' ' . ($cl->pc_last_name ?? '')) ?: null,
+                'completed_by_name' => trim(($cl->comp_given_name ?? '') . ' ' . ($cl->comp_last_name ?? '')) ?: null,
                 'completed_at'    => $cl->completed_at,
                 'items'           => collect($itemsByChecklist->get($cl->checklist_id, []))->values()->all(),
             ])->groupBy('booking_id');
@@ -257,7 +237,285 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
             'data'               => $mappedBookings,
             'inventory_units'    => $inventoryUnits,
             'brand_price_ranges' => $brandPriceRanges,
+            'technicians'        => $this->techniciansCollection(),
+            'schedule_config'    => \App\Http\Controllers\Customer\CustomerBookingController::buildScheduleConfig(),
         ]);
+    }
+
+    /**
+     * Step 3: Admin Assistant (or Manager / Super Admin) reviews a customer's AC unit down payment.
+     * - approve -> down_payment_status = Approved, order_status = Pending Fulfillment Selection, issues AR receipt, notifies customer
+     * - reject  -> down_payment_status = Rejected, order_status = Down Payment Rejected, stores reason, notifies customer
+     */
+    public function reviewDownPayment(Request $request, int $orderId): JsonResponse
+    {
+        $this->authorizeOcularStaff($request);
+
+        $order = \App\Models\AcUnitOrder::find($orderId);
+        if (! $order) {
+            abort(404, 'AC unit order not found.');
+        }
+
+        if (! in_array((string) $order->order_status, ['Pending Down Payment Review', 'Down Payment Rejected'], true)
+            && $order->down_payment_status === 'Approved'
+        ) {
+            throw ValidationException::withMessages([
+                'order_id' => ["Down payment for Order #{$orderId} has already been approved."],
+            ]);
+        }
+
+        $rawDecision = strtolower(trim((string) ($request->input('decision') ?? $request->input('action') ?? '')));
+        if ($rawDecision === 'approved') {
+            $rawDecision = 'approve';
+        } elseif ($rawDecision === 'rejected') {
+            $rawDecision = 'reject';
+        }
+        $request->merge(['decision' => $rawDecision]);
+
+        if (! $request->filled('reason') && $request->filled('notes')) {
+            $request->merge(['reason' => $request->input('notes')]);
+        }
+
+        $validated = $request->validate([
+            'decision' => ['required', 'string', Rule::in(['approve', 'reject'])],
+            'reason' => [
+                Rule::requiredIf(fn () => $rawDecision === 'reject'),
+                'nullable',
+                'string',
+                'min:2',
+                'max:500',
+            ],
+        ]);
+
+        $actor = $request->user();
+        $actorId = (int) $actor->user_id;
+        $notes = isset($validated['reason']) && trim($validated['reason']) !== ''
+            ? trim($validated['reason'])
+            : null;
+
+        $arReceipt = null;
+
+        DB::transaction(function () use ($order, $validated, $actor, $actorId, $notes, &$arReceipt) {
+            if ($validated['decision'] === 'approve') {
+                $order->update([
+                    'down_payment_status' => 'Approved',
+                    'down_payment_reviewed_by' => $actorId,
+                    'down_payment_reviewed_at' => now(),
+                    'down_payment_review_notes' => $notes,
+                    'order_status' => 'Pending Fulfillment Selection',
+                ]);
+
+                if ($order->ocular_booking_id) {
+                    DB::table('payment')
+                        ->where('booking_id', (int) $order->ocular_booking_id)
+                        ->where('payment_type', 'AC Unit Down Payment')
+                        ->update([
+                            'payment_status' => 'Paid',
+                            'updated_at' => now(),
+                        ]);
+                }
+
+                if ((float) $order->down_payment_amount > 0) {
+                    $arReceipt = app(\App\Services\ReceiptService::class)->issueForAcUnitOrder(
+                        $order->fresh(),
+                        'down_payment',
+                        $actor
+                    );
+                }
+
+                $this->logActivity(
+                    $actorId,
+                    'AC_UNIT_ORDER_DP_APPROVED',
+                    sprintf(
+                        'Approved down payment (₱%s) for AC Unit Order #%d — unlocked customer fulfillment selection.',
+                        number_format((float) $order->down_payment_amount, 2),
+                        $order->order_id
+                    )
+                );
+            } else {
+                $order->update([
+                    'down_payment_status' => 'Rejected',
+                    'down_payment_reviewed_by' => $actorId,
+                    'down_payment_reviewed_at' => now(),
+                    'down_payment_review_notes' => $notes,
+                    'order_status' => 'Down Payment Rejected',
+                ]);
+
+                if ($order->ocular_booking_id) {
+                    DB::table('payment')
+                        ->where('booking_id', (int) $order->ocular_booking_id)
+                        ->where('payment_type', 'AC Unit Down Payment')
+                        ->update([
+                            'payment_status' => 'Rejected',
+                            'updated_at' => now(),
+                        ]);
+                }
+
+                $this->logActivity(
+                    $actorId,
+                    'AC_UNIT_ORDER_DP_REJECTED',
+                    sprintf(
+                        'Rejected down payment for AC Unit Order #%d. Reason: %s',
+                        $order->order_id,
+                        $notes ?? 'Invalid payment proof'
+                    )
+                );
+            }
+        });
+
+        $freshOrder = $order->fresh();
+        if ($validated['decision'] === 'approve') {
+            $this->pushUserNotification(
+                (int) $freshOrder->client_id,
+                'down_payment_approved',
+                'Down Payment Approved',
+                "Your down payment for AC Unit Order #{$freshOrder->order_id} was approved. You can now choose Pick Up, Deliver, or Deliver & Install.",
+                ['order_id' => (int) $freshOrder->order_id]
+            );
+        } else {
+            $this->pushUserNotification(
+                (int) $freshOrder->client_id,
+                'down_payment_rejected',
+                'Down Payment Needs Correction',
+                "Your down payment for AC Unit Order #{$freshOrder->order_id} was rejected: {$notes}. Please resubmit corrected payment details.",
+                ['order_id' => (int) $freshOrder->order_id, 'reason' => $notes]
+            );
+        }
+
+        return response()->json([
+            'message' => $validated['decision'] === 'approve'
+                ? 'Down payment approved and Acknowledgment Receipt issued. Customer can now choose fulfillment.'
+                : 'Down payment rejected. Customer has been notified to resubmit.',
+            'data' => $this->unitOrdersCollection()->firstWhere('order_id', (int) $freshOrder->order_id),
+            'receipt' => $arReceipt ? app(\App\Services\ReceiptService::class)->formatReceipt($arReceipt, 'staff') : null,
+        ]);
+    }
+
+    /**
+     * Dedicated endpoint for the "AC Unit Orders" tab (Admin Assistant, Manager, Super Admin).
+     */
+    public function unitOrdersIndex(Request $request): JsonResponse
+    {
+        $this->authorizeOcularStaff($request);
+
+        $orders = $this->unitOrdersCollection();
+
+        return response()->json([
+            'data' => $orders->values(),
+            'counts' => [
+                'all' => $orders->count(),
+                'pending_dp_review' => $orders->where('order_status', 'Pending Down Payment Review')->count(),
+                'dp_rejected' => $orders->where('order_status', 'Down Payment Rejected')->count(),
+                'pending_fulfillment' => $orders->where('order_status', 'Pending Fulfillment Selection')->count(),
+                'awaiting_install' => $orders->where('order_status', 'Awaiting Installation Schedule')->count(),
+                'pickup_delivery' => $orders->whereIn('order_status', ['Awaiting Pickup', 'Awaiting Delivery'])->count(),
+                'scheduled' => $orders->where('order_status', 'Installation Scheduled')->count(),
+                'completed' => $orders->where('order_status', 'Completed')->count(),
+            ],
+            'technicians' => $this->techniciansCollection(),
+            'schedule_config' => \App\Http\Controllers\Customer\CustomerBookingController::buildScheduleConfig(),
+        ]);
+    }
+
+    /**
+     * Undo an accidental Approve DP or Reject decision and revert Order back to Pending Down Payment Review.
+     * Allowed only while the order is still in Pending Fulfillment Selection (before customer selects fulfillment)
+     * or Down Payment Rejected.
+     */
+    public function undoDownPaymentReview(Request $request, int $orderId): JsonResponse
+    {
+        $this->authorizeOcularStaff($request);
+
+        $order = \App\Models\AcUnitOrder::find($orderId);
+        if (! $order) {
+            abort(404, 'AC unit order not found.');
+        }
+
+        $canUndo = in_array((string) $order->order_status, ['Pending Fulfillment Selection', 'Down Payment Rejected'], true)
+            && empty($order->fulfillment_type)
+            && empty($order->installation_booking_id);
+
+        if (! $canUndo) {
+            throw ValidationException::withMessages([
+                'order_id' => ["Cannot undo review for Order #{$orderId} in status \"{$order->order_status}\"."],
+            ]);
+        }
+
+        $actor = $request->user();
+        $actorId = (int) $actor->user_id;
+        $previousDecision = (string) ($order->down_payment_status ?: $order->order_status);
+
+        DB::transaction(function () use ($order, $actorId, $previousDecision) {
+            // Void any active Down Payment AR receipt issued during the undone approval
+            if ($previousDecision === 'Approved' && Schema::hasTable('receipts')) {
+                $activeArReceipts = \App\Models\Receipt::query()
+                    ->where('source_type', \App\Models\Receipt::SOURCE_AC_UNIT_ORDER)
+                    ->where('source_id', (int) $order->order_id)
+                    ->where('document_kind', \App\Models\Receipt::KIND_ACKNOWLEDGEMENT)
+                    ->where('status', '!=', \App\Models\Receipt::STATUS_VOIDED)
+                    ->get();
+
+                foreach ($activeArReceipts as $receipt) {
+                    if ($receipt->status === \App\Models\Receipt::STATUS_ISSUED) {
+                        $receipt->applyVoidRequest($actorId, 'Down payment approval undone by staff.');
+                    }
+                    if ($receipt->status === \App\Models\Receipt::STATUS_VOID_REQUESTED) {
+                        $receipt->applyVoidApproval($actorId);
+                    }
+                }
+            }
+
+            $order->update([
+                'down_payment_status' => 'Pending Review',
+                'down_payment_reviewed_by' => null,
+                'down_payment_reviewed_at' => null,
+                'down_payment_review_notes' => null,
+                'order_status' => 'Pending Down Payment Review',
+            ]);
+
+            if ($order->ocular_booking_id) {
+                DB::table('payment')
+                    ->where('booking_id', (int) $order->ocular_booking_id)
+                    ->where('payment_type', 'AC Unit Down Payment')
+                    ->update([
+                        'payment_status' => 'Pending Review',
+                        'updated_at' => now(),
+                    ]);
+            }
+
+            $this->logActivity(
+                $actorId,
+                'AC_UNIT_ORDER_DP_UNDO',
+                sprintf(
+                    'Undid down payment %s decision for AC Unit Order #%d — reverted to Pending Down Payment Review.',
+                    strtolower($previousDecision),
+                    $order->order_id
+                )
+            );
+        });
+
+        $this->pushUserNotification(
+            (int) $order->client_id,
+            'down_payment_review_reopened',
+            'Down Payment Review Reopened',
+            "Review for AC Unit Order #{$order->order_id} was reopened for re-verification.",
+            ['order_id' => (int) $order->order_id]
+        );
+
+        return response()->json([
+            'message' => "Review undone. Order #{$order->order_id} reverted to Pending Down Payment Review.",
+            'data' => $this->unitOrdersCollection()->firstWhere('order_id', (int) $order->order_id),
+        ]);
+    }
+
+    /**
+     * Schedule Deliver & Install booking directly from OcularInspections.jsx / AcUnitOrders.jsx.
+     */
+    public function scheduleInstallation(Request $request, int $orderId): JsonResponse
+    {
+        $this->authorizeOcularStaff($request);
+
+        return response()->json($this->handleScheduleUnitOrderInstallationAction($request, $orderId));
     }
 
     public function storeRoom(Request $request, int $bookingId): JsonResponse
@@ -558,9 +816,19 @@ class AdminAssistantOcularController extends AdminAssistantBaseController
             if ($canCompleteBooking && in_array($booking->booking_status, ['Approved', 'In-Progress'], true)) {
                 $bookingUpdate['booking_status'] = 'Completed';
                 $bookingUpdate['service_order_status'] = 'Completed';
+            } elseif ($booking->booking_status === 'Completed') {
+                $bookingUpdate['service_order_status'] = 'Completed';
+            } elseif (! in_array($booking->service_order_status ?? '', ['Completed', 'Results Ready'], true)) {
+                $bookingUpdate['service_order_status'] = 'Results Ready';
             }
 
             DB::table('bookings')->where('booking_id', $bookingId)->update($bookingUpdate);
+
+            if (($bookingUpdate['booking_status'] ?? $booking->booking_status) === 'Completed' && Schema::hasTable('schedule')) {
+                DB::table('schedule')
+                    ->where('scheduled_booking_id', $bookingId)
+                    ->delete();
+            }
 
             $this->logActivity(
                 (int) $request->user()->user_id,

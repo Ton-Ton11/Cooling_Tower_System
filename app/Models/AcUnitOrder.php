@@ -30,10 +30,16 @@ class AcUnitOrder extends Model
         'installation_fee',
         'payment_method',
         'fulfillment_type',
+        'warranty_waiver_acknowledged',
+        'warranty_waiver_acknowledged_at',
         'reference_number',
         'sender_name',
         'sender_number',
         'down_payment_receipt_path',
+        'down_payment_status',
+        'down_payment_reviewed_by',
+        'down_payment_reviewed_at',
+        'down_payment_review_notes',
         'manager_receipt_path',
         'delivery_address',
         'contact_number',
@@ -59,6 +65,10 @@ class AcUnitOrder extends Model
         'remaining_unit_balance' => 'float',
         'delivery_fee' => 'float',
         'installation_fee' => 'float',
+        'warranty_waiver_acknowledged' => 'boolean',
+        'warranty_waiver_acknowledged_at' => 'datetime',
+        'down_payment_reviewed_by' => 'integer',
+        'down_payment_reviewed_at' => 'datetime',
         'installation_fee_forfeited' => 'boolean',
         'confirmed_by' => 'integer',
         'confirmed_at' => 'datetime',
@@ -84,5 +94,10 @@ class AcUnitOrder extends Model
     public function confirmedByUser()
     {
         return $this->belongsTo(User::class, 'confirmed_by', 'user_id');
+    }
+
+    public function downPaymentReviewer()
+    {
+        return $this->belongsTo(User::class, 'down_payment_reviewed_by', 'user_id');
     }
 }

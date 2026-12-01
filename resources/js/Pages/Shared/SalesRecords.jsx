@@ -1732,6 +1732,27 @@ function SalesRecords({ addToast, endpoints }) {
                                                         <div style={{ fontWeight: 600, color: "#0F172A" }}>
                                                             {record.service || record.item_name}
                                                         </div>
+                                                        {record.ac_unit_order_id && (
+                                                            <div
+                                                                style={{
+                                                                    fontSize: 10,
+                                                                    fontWeight: 700,
+                                                                    color: record.is_ac_down_payment_row ? "#92400E" : "#1D4ED8",
+                                                                    background: record.is_ac_down_payment_row ? "#FEF3C7" : "#EFF6FF",
+                                                                    border: `1px solid ${record.is_ac_down_payment_row ? "#FDE68A" : "#BFDBFE"}`,
+                                                                    padding: "1px 6px",
+                                                                    borderRadius: 4,
+                                                                    display: "inline-block",
+                                                                    marginTop: 2,
+                                                                }}
+                                                            >
+                                                                {record.is_ac_down_payment_row
+                                                                    ? `AC Unit DP · Order #${record.ac_unit_order_id}`
+                                                                    : record.is_deliver_and_install
+                                                                    ? `Deliver & Install · Order #${record.ac_unit_order_id}`
+                                                                    : `AC Order #${record.ac_unit_order_id}`}
+                                                            </div>
+                                                        )}
                                                         {record.cancellation_reason && (
                                                             <div style={{ fontSize: 10, color: "#B91C1C", marginTop: 2 }}>
                                                                 {record.cancellation_reason}
@@ -1860,6 +1881,19 @@ function SalesRecords({ addToast, endpoints }) {
                                                                 record.amount_paid || record.total_cost || 0,
                                                             )}
                                                         </div>
+                                                        {record.is_deliver_and_install && Number(record.grand_total) > 0 && (
+                                                            <div
+                                                                style={{
+                                                                    fontSize: 10,
+                                                                    fontWeight: 700,
+                                                                    color: "#1E40AF",
+                                                                    marginTop: 2,
+                                                                }}
+                                                                title="Combined Down Payment + Final Settlement"
+                                                            >
+                                                                Grand Total: {formatCurrency(record.grand_total)}
+                                                            </div>
+                                                        )}
                                                         {Number(record.amount_turned_over) > 0 && (
                                                             <div
                                                                 style={{
@@ -2769,6 +2803,102 @@ function SalesRecords({ addToast, endpoints }) {
                                     }}
                                 >
                                     * The cost of consumed spare parts used for this repair is automatically included in the total paid amount.
+                                </div>
+                            </div>
+                        )}
+
+                        {/* AC Unit Order Breakdown (Down Payment, Delivery, Install, Final, Grand Total) */}
+                        {selectedRecord.ac_unit_order_id && (
+                            <div
+                                style={{
+                                    background: "#EFF6FF",
+                                    border: "1px solid #BFDBFE",
+                                    borderRadius: 10,
+                                    padding: "12px 14px",
+                                    marginBottom: 16,
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        display: "flex",
+                                        justifyContent: "space-between",
+                                        alignItems: "center",
+                                        flexWrap: "wrap",
+                                        gap: 6,
+                                        marginBottom: 10,
+                                    }}
+                                >
+                                    <span
+                                        style={{
+                                            fontSize: 11.5,
+                                            fontWeight: 800,
+                                            color: "#1E3A8A",
+                                            textTransform: "uppercase",
+                                            letterSpacing: "0.03em",
+                                        }}
+                                    >
+                                        AC Unit Order #{selectedRecord.ac_unit_order_id} Breakdown
+                                    </span>
+                                    <span
+                                        style={{
+                                            fontSize: 10.5,
+                                            fontWeight: 700,
+                                            color: "#1D4ED8",
+                                            background: "#FFFFFF",
+                                            border: "1px solid #BFDBFE",
+                                            padding: "2px 8px",
+                                            borderRadius: 999,
+                                            textTransform: "capitalize",
+                                        }}
+                                    >
+                                        {String(selectedRecord.fulfillment_type || "AC Purchase").replace(/_/g, " & ")}
+                                    </span>
+                                </div>
+
+                                <div
+                                    style={{
+                                        display: "grid",
+                                        gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                                        gap: 8,
+                                        fontSize: 12,
+                                    }}
+                                >
+                                    <div style={{ padding: "8px 10px", background: "#FFFFFF", borderRadius: 8, border: "1px solid #DBEAFE" }}>
+                                        <div style={{ color: "#64748B", fontSize: 10, fontWeight: 600 }}>Down Payment</div>
+                                        <div style={{ fontWeight: 700, color: "#0F172A", marginTop: 2 }}>
+                                            {formatCurrency(selectedRecord.down_payment_amount || 0)}
+                                        </div>
+                                    </div>
+                                    <div style={{ padding: "8px 10px", background: "#FFFFFF", borderRadius: 8, border: "1px solid #DBEAFE" }}>
+                                        <div style={{ color: "#64748B", fontSize: 10, fontWeight: 600 }}>Delivery Fee</div>
+                                        <div style={{ fontWeight: 700, color: "#0F172A", marginTop: 2 }}>
+                                            {formatCurrency(selectedRecord.delivery_fee || 0)}
+                                        </div>
+                                    </div>
+                                    <div style={{ padding: "8px 10px", background: "#FFFFFF", borderRadius: 8, border: "1px solid #DBEAFE" }}>
+                                        <div style={{ color: "#64748B", fontSize: 10, fontWeight: 600 }}>Installation Fee</div>
+                                        <div style={{ fontWeight: 700, color: "#0F172A", marginTop: 2 }}>
+                                            {formatCurrency(selectedRecord.installation_fee || 0)}
+                                        </div>
+                                    </div>
+                                    <div style={{ padding: "8px 10px", background: "#ECFDF5", borderRadius: 8, border: "1px solid #A7F3D0" }}>
+                                        <div style={{ color: "#065F46", fontSize: 10, fontWeight: 600 }}>Final Payment</div>
+                                        <div style={{ fontWeight: 800, color: "#065F46", marginTop: 2 }}>
+                                            {formatCurrency(selectedRecord.final_payment_amount || 0)}
+                                        </div>
+                                    </div>
+                                    <div style={{ padding: "8px 10px", background: "#1E3A8A", borderRadius: 8, border: "1px solid #1E3A8A" }}>
+                                        <div style={{ color: "#BFDBFE", fontSize: 10, fontWeight: 600 }}>Grand Total</div>
+                                        <div style={{ fontWeight: 800, color: "#FFFFFF", marginTop: 2 }}>
+                                            {formatCurrency(selectedRecord.grand_total || 0)}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style={{ marginTop: 8, fontSize: 10.5, color: "#1E40AF", fontWeight: 500 }}>
+                                    {selectedRecord.is_ac_down_payment_row
+                                        ? "This row records the approved down payment only; remaining balance is booked on final settlement (no double-counting)."
+                                        : "This row records the final settlement only; down payment is already accounted on the ocular booking row (no double-counting)."}
                                 </div>
                             </div>
                         )}

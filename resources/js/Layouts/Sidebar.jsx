@@ -30,6 +30,7 @@ const ic = {
     checklists:
         "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4",
     acunits: "M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z",
+    ac_unit_orders: "M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z M3 6h18 M16 10a4 4 0 01-8 0",
     sales: "M18 20V10 M12 20V4 M6 20v-6",
     documents:
         "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8",
@@ -59,6 +60,7 @@ const navItems = [
     { id: "staff", label: "Staff Accounts", icon: ic.staff },
     { id: "materials", label: "Materials & Tools", icon: ic.materials },
     { id: "checklists", label: "Checklists & Dispatches", icon: ic.checklists },
+    { id: "ac_unit_orders", label: "AC Unit Orders", icon: ic.ac_unit_orders },
     { id: "acunits", label: "AC Units Inventory", icon: ic.acunits },
     { id: "sales", label: "Sales & Records", icon: ic.sales },
     { id: "documents", label: "Documents / Forms", icon: ic.documents },

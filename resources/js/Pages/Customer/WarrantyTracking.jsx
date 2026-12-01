@@ -280,8 +280,20 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
         }
     };
 
+    const hasUnitWarranty = (u) =>
+        u?.has_warranty !== false &&
+        !["None", "Not Applicable"].includes(u?.warranty_overall_status) &&
+        !["None", "Not Applicable"].includes(u?.warranty_status) &&
+        Array.isArray(u?.warranty_tiers) &&
+        u.warranty_tiers.length > 0;
+
     const activeWarrantyCount = useMemo(
-        () => units.filter((u) => u.has_warranty !== false && !u.is_expired && u.warranty_overall_status !== "None").length,
+        () => units.filter((u) => hasUnitWarranty(u) && !u.is_expired).length,
+        [units]
+    );
+
+    const expiredWarrantyCount = useMemo(
+        () => units.filter((u) => hasUnitWarranty(u) && u.is_expired).length,
         [units]
     );
 
@@ -297,7 +309,7 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
     const filteredUnits = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
         return units.filter((u) => {
-            const hasWarranty = u.has_warranty !== false && u.warranty_overall_status !== "None";
+            const hasWarranty = hasUnitWarranty(u);
             if (statusFilter === "active" && (!hasWarranty || u.is_expired)) return false;
             if (statusFilter === "expired" && (!hasWarranty || !u.is_expired)) return false;
             if (!q) return true;
@@ -401,7 +413,7 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                         {[
                             { id: "all", label: `All Units (${units.length})` },
                             { id: "active", label: `Active Warranty (${activeWarrantyCount})` },
-                            { id: "expired", label: `Warranty Ended (${units.length - activeWarrantyCount})` },
+                            { id: "expired", label: `Warranty Ended (${expiredWarrantyCount})` },
                         ].map((tab) => (
                             <button
                                 key={tab.id}
@@ -487,19 +499,18 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                             nowMs
                         );
 
-                        const hasWarranty =
-                            unit.has_warranty !== false &&
-                            Array.isArray(unit.warranty_tiers) &&
-                            unit.warranty_tiers.length > 0;
-                        const overallStatus =
-                            unit.warranty_overall_status ||
-                            (hasWarranty
-                                ? unit.is_expired
-                                    ? "Expired"
-                                    : unit.days_left <= 30
-                                    ? "Expiring Soon"
-                                    : "Active"
-                                : "None");
+                        const hasWarranty = hasUnitWarranty(unit);
+                        const overallStatus = !hasWarranty
+                            ? "Not Applicable"
+                            : unit.warranty_overall_status ||
+                              (unit.is_expired
+                                  ? "Expired"
+                                  : unit.days_left <= 30
+                                  ? "Expiring Soon"
+                                  : "Active");
+                        const overallRemLabel = hasWarranty
+                            ? unit.remaining_ymd_label || unit.overall_remaining_ymd_label || ""
+                            : "";
                         const isWarrantyExpired = hasWarranty && overallStatus === "Expired";
                         const isWarrantySoon = hasWarranty && overallStatus === "Expiring Soon";
 
@@ -639,10 +650,25 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                         Warranty
                                                     </h3>
                                                 </div>
-                                                {hasWarranty && unit.warranty_start_formatted && (
-                                                    <span className="text-[11px] font-semibold text-slate-500">
-                                                        Since {unit.warranty_start_formatted}
-                                                    </span>
+                                                {hasWarranty && (
+                                                    <div className="flex items-center gap-2 flex-wrap justify-end">
+                                                        {overallRemLabel && !isWarrantyExpired && (
+                                                            <span
+                                                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                                                                    isWarrantySoon
+                                                                        ? "bg-amber-100 text-amber-800 border-amber-200"
+                                                                        : "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                                                }`}
+                                                            >
+                                                                {overallRemLabel}
+                                                            </span>
+                                                        )}
+                                                        {unit.warranty_start_formatted && (
+                                                            <span className="text-[11px] font-semibold text-slate-500">
+                                                                Since {unit.warranty_start_formatted}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </div>
 

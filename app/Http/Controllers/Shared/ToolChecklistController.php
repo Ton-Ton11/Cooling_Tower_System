@@ -711,7 +711,7 @@ class ToolChecklistController extends Controller
 
         $userId = (int) $user->user_id;
 
-        $checklist = DB::transaction(function () use ($checklistId, $userId) {
+        $checklist = DB::transaction(function () use ($checklistId, $userId, $user) {
             $checklist = ToolChecklist::with([
                 'booking.client',
                 'booking.service',
@@ -843,7 +843,7 @@ class ToolChecklistController extends Controller
 
         $userId = (int) $user->user_id;
 
-        $checklist = DB::transaction(function () use ($checklistId, $userId) {
+        $checklist = DB::transaction(function () use ($checklistId, $userId, $user) {
             $checklist = ToolChecklist::with([
                 'booking.client',
                 'booking.service',
@@ -870,19 +870,21 @@ class ToolChecklistController extends Controller
                 ]);
             }
 
-            // Non-ocular bookings strictly require a Quotation document linked to the booking before final approval
+            // Non-ocular bookings require a Quotation document unless already backed by a confirmed AC Unit Order (Deliver & Install)
             $isOcularBooking = $this->isOcularBooking($checklist->booking);
+            $hasLinkedAcUnitOrder = $this->hasLinkedAcUnitOrder($checklist->booking);
+            $matchedQuotation = null;
             if (! $isOcularBooking && $checklist->booking_id) {
                 $matchedQuotation = $this->findQuotationForBooking($checklist->booking);
 
-                if (! $matchedQuotation) {
+                if (! $matchedQuotation && ! $hasLinkedAcUnitOrder) {
                     throw ValidationException::withMessages([
                         'quotation' => ["A quotation must be created for Booking #{$checklist->booking_id} before final approval."],
                     ]);
                 }
 
                 // If matched via an unlinked quotation for the same client, persist booking_id link now
-                if (empty($matchedQuotation['booking_id']) && ! empty($matchedQuotation['doc_id'])) {
+                if ($matchedQuotation && empty($matchedQuotation['booking_id']) && ! empty($matchedQuotation['doc_id'])) {
                     DB::table('documents')
                         ->where('doc_id', (int) $matchedQuotation['doc_id'])
                         ->whereNull('booking_id')
@@ -981,6 +983,7 @@ class ToolChecklistController extends Controller
                         : [];
                     $serviceDetails['job_started_by_tech'] = true;
                     $serviceDetails['job_started_at'] = $serviceDetails['job_started_at'] ?? now()->toISOString();
+                    $serviceDetails['checklist_approved_by_name'] = $user->name;
 
                     $serviceRow = DB::table('services')->where('service_id', $bookingRow->service_id)->first(['service_name']);
                     $isOcularBooking = ((int) $bookingRow->service_id === 4)
@@ -993,7 +996,9 @@ class ToolChecklistController extends Controller
                         'updated_at' => now(),
                     ];
                     if (! $isOcularBooking) {
-                        $bookingUpdate['quotation_status'] = 'waiting for customer to sign';
+                        $bookingUpdate['quotation_status'] = ($hasLinkedAcUnitOrder && ! $matchedQuotation)
+                            ? 'Accepted'
+                            : 'waiting for customer to sign';
                     }
 
                     DB::table('bookings')
@@ -2010,7 +2015,7 @@ class ToolChecklistController extends Controller
         DB::table('activity_logs')->insert([
             'user_id' => $userId,
             'action_type' => 'COMPLETE_CHECKLIST',
-            'description' => sprintf('%s partially completed tool checklist #%d for Booking #%d (forwarded to Manager for final completion).', $user->name, $checklist->checklist_id, $checklist->booking_id),
+            'description' => sprintf('%s partially completed tool checklist #%d for Booking #%d (forwarded to Manager / Admin Assistant for final completion).', $user->name, $checklist->checklist_id, $checklist->booking_id),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
@@ -2018,20 +2023,20 @@ class ToolChecklistController extends Controller
         $quotations = $this->loadQuotationsByBooking($freshChecklist->booking_id ? [(int) $freshChecklist->booking_id] : []);
 
         return response()->json([
-            'message' => 'Checklist partially completed and forwarded to Manager for final completion.',
+            'message' => 'Checklist partially completed and forwarded to Manager / Admin Assistant for final completion.',
             'data' => $this->formatChecklist($freshChecklist, $quotations),
         ]);
     }
 
     /**
-     * Stage 2 Completion: Manager (or Super Admin) declares the partially completed checklist FULLY COMPLETE.
+     * Stage 2 Completion: Manager, Admin Assistant, or Super Admin declares the partially completed checklist FULLY COMPLETE.
      * STRICT VALIDATION: Requires Partially Completed status and zero tools in 'assigned' status.
      */
     public function complete(Request $request, int $checklistId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2], true)) {
-            abort(403, 'Only Manager or Super Admin can declare checklists fully complete.');
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3], true)) {
+            abort(403, 'Only Manager, Admin Assistant, or Super Admin can declare checklists fully complete.');
         }
 
         $checklist = ToolChecklist::with(['items'])->findOrFail($checklistId);
@@ -2104,13 +2109,39 @@ class ToolChecklistController extends Controller
                     ? (is_string($bookingRow->service_details) ? (json_decode($bookingRow->service_details, true) ?: []) : (array) $bookingRow->service_details)
                     : [];
                 $isOcularBooking = ((int) $bookingRow->service_id === 4) || ! empty($bDetails['is_ocular_inspection']);
-                if ($isOcularBooking && ($bDetails['inspection_status'] ?? '') === 'Submitted') {
+                $bDetails['checklist_approved_by_name'] = $freshChecklist->approvedBy?->name ?? ($bDetails['checklist_approved_by_name'] ?? null);
+                $bDetails['checklist_completed_by_name'] = $freshChecklist->completedBy?->name ?? $user->name;
+                $bDetails['checklist_completed_at'] = now()->toISOString();
+
+                if ($isOcularBooking) {
+                    $ocularUpdate = [
+                        'service_details' => json_encode($bDetails),
+                        'updated_at' => now(),
+                    ];
+                    if (! in_array($bookingRow->booking_status, ['Cancelled', 'Completed'], true)) {
+                        $ocularUpdate['booking_status'] = 'Completed';
+                        $ocularUpdate['service_order_status'] = 'Completed';
+                    } elseif (($bookingRow->service_order_status ?? '') !== 'Completed' && $bookingRow->booking_status === 'Completed') {
+                        $ocularUpdate['service_order_status'] = 'Completed';
+                    }
                     DB::table('bookings')
                         ->where('booking_id', $bookingRow->booking_id)
-                        ->whereNotIn('booking_status', ['Cancelled', 'Completed'])
+                        ->update($ocularUpdate);
+
+                    // Release the ocular booking's schedule rows so the slot and technician(s) become available again
+                    if (
+                        ($ocularUpdate['booking_status'] ?? $bookingRow->booking_status) === 'Completed'
+                        && \Illuminate\Support\Facades\Schema::hasTable('schedule')
+                    ) {
+                        DB::table('schedule')
+                            ->where('scheduled_booking_id', $bookingRow->booking_id)
+                            ->delete();
+                    }
+                } else {
+                    DB::table('bookings')
+                        ->where('booking_id', $bookingRow->booking_id)
                         ->update([
-                            'booking_status' => 'Completed',
-                            'service_order_status' => 'Completed',
+                            'service_details' => json_encode($bDetails),
                             'updated_at' => now(),
                         ]);
                 }
@@ -2146,7 +2177,7 @@ class ToolChecklistController extends Controller
     public function undoComplete(Request $request, int $checklistId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! in_array((int) $user->role_id, [1, 2, 4], true)) {
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3, 4], true)) {
             abort(403, 'Unauthorized.');
         }
 
@@ -2174,8 +2205,8 @@ class ToolChecklistController extends Controller
             $message = 'Partial completion undone. Status reverted to Approved.';
             $logDesc = sprintf('%s undid partial completion for Checklist #%d (Booking #%d) and reopened it to Approved.', $user->name, $checklist->checklist_id, $checklist->booking_id);
         } elseif ($checklist->status === ToolChecklist::STATUS_COMPLETED) {
-            if (! in_array($roleId, [1, 2], true)) {
-                abort(403, 'Only Manager or Super Admin can undo a fully completed checklist.');
+            if (! in_array($roleId, [1, 2, 3], true)) {
+                abort(403, 'Only Manager, Admin Assistant, or Super Admin can undo a fully completed checklist.');
             }
             $revertStatus = $checklist->partially_completed_at
                 ? ToolChecklist::STATUS_PARTIALLY_COMPLETED
@@ -2435,6 +2466,25 @@ class ToolChecklistController extends Controller
         return array_values(array_unique($variants));
     }
 
+    protected function hasLinkedAcUnitOrder(?Booking $booking): bool
+    {
+        if (! $booking || ! $booking->booking_id) {
+            return false;
+        }
+        $details = is_array($booking->service_details ?? null) ? $booking->service_details : [];
+        if (! empty($details['ac_unit_order_id'])) {
+            return true;
+        }
+        if (! \Illuminate\Support\Facades\Schema::hasTable('ac_unit_orders')) {
+            return false;
+        }
+
+        return DB::table('ac_unit_orders')
+            ->where('installation_booking_id', (int) $booking->booking_id)
+            ->whereNotIn('order_status', ['Cancelled'])
+            ->exists();
+    }
+
     /**
      * Formats checklist model into JSON friendly response.
      */
@@ -2442,6 +2492,7 @@ class ToolChecklistController extends Controller
     {
         $hasUnresolved = $c->items->contains(fn ($i) => strtolower($i->item_type ?? '') === 'tool' && $i->status === 'assigned');
         $isOcular = $this->isOcularBooking($c->booking);
+        $hasAcUnitOrder = $this->hasLinkedAcUnitOrder($c->booking);
         $bDetails = is_array($c->booking?->service_details ?? null) ? $c->booking->service_details : [];
         $ocularPersonnel = is_array($bDetails['ocular_personnel'] ?? null) ? array_values($bDetails['ocular_personnel']) : [];
         $assignedTechnicians = is_array($bDetails['assigned_technicians'] ?? null) ? array_values($bDetails['assigned_technicians']) : [];
@@ -2498,6 +2549,8 @@ class ToolChecklistController extends Controller
             'created_at' => $c->created_at?->toISOString(),
             'has_unresolved_tools' => $hasUnresolved,
             'has_quotation' => $quotation !== null,
+            'has_ac_unit_order' => $hasAcUnitOrder,
+            'is_deliver_and_install' => $hasAcUnitOrder,
             'quotation' => $quotation,
             'booking' => $c->booking ? [
                 'booking_id' => (int) $c->booking->booking_id,

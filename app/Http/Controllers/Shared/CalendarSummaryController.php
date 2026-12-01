@@ -8,6 +8,7 @@ use App\Models\DisabledBookingDate;
 use App\Models\Schedule;
 use App\Models\ServiceForecast;
 use App\Models\TechnicianCertification;
+use App\Models\TechnicianStatusSchedule;
 use App\Models\TechnicianTeam;
 use App\Models\User;
 use App\Services\ForecastingService;
@@ -16,6 +17,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class CalendarSummaryController extends Controller
 {
@@ -25,6 +28,12 @@ class CalendarSummaryController extends Controller
      * Strictly excluded: Tools Man (4) and Customer (6).
      */
     public const ALLOWED_ROLES = [1, 2, 3, 5, 7];
+
+    /**
+     * Roles permitted to set/edit/clear technician availability status:
+     * Super Admin (1) and Manager (2) ONLY.
+     */
+    public const STATUS_MANAGER_ROLES = [1, 2];
 
     protected function authorizeViewer(Request $request): User
     {
@@ -36,16 +45,27 @@ class CalendarSummaryController extends Controller
         return $user;
     }
 
+    protected function authorizeStatusManager(Request $request): User
+    {
+        $user = $request->user();
+        if (! $user || ! in_array((int) $user->role_id, self::STATUS_MANAGER_ROLES, true)) {
+            abort(403, 'Only Managers and Super Admins can modify technician status.');
+        }
+
+        return $user;
+    }
+
     /**
      * GET .../{role}/calendar-summary?month=YYYY-MM&search=...
      * Unified monthly operational calendar:
      * 1. PMS Forecasts (service_forecasts)
-     * 2. Technician Availability per day (schedule, bookings, technician_teams, disabled_booking_dates)
+     * 2. Technician Availability per day (schedule, bookings, technician_teams, disabled_booking_dates, technician_status_schedules)
      * 3. Certificate Monitoring (technician_certifications)
      */
     public function index(Request $request): JsonResponse
     {
-        $this->authorizeViewer($request);
+        $user = $this->authorizeViewer($request);
+        $canManageTechnicianStatus = in_array((int) $user->role_id, self::STATUS_MANAGER_ROLES, true);
         $tz = config('app.timezone', 'Asia/Manila');
         $today = Carbon::now($tz)->startOfDay();
 
@@ -212,6 +232,9 @@ class CalendarSummaryController extends Controller
             if (! $b->scheduled_date) {
                 continue;
             }
+            if (\App\Http\Controllers\SuperAdmin\SuperAdminBaseController::isCompletedOcularBookingRow($b)) {
+                continue;
+            }
             $dateKey = Carbon::parse($b->scheduled_date, $tz)->toDateString();
             $assignedTechIds = [];
             foreach (['assigned_tech_id', 'lead_technician_id', 'assistant_technician_id'] as $col) {
@@ -253,7 +276,10 @@ class CalendarSummaryController extends Controller
                     continue;
                 }
                 $booking = $sr->booking;
-                if ($booking && in_array($booking->booking_status, ['Cancelled', 'Rejected', 'Failed'], true)) {
+                if ($booking && (
+                    in_array($booking->booking_status, ['Cancelled', 'Rejected', 'Failed'], true)
+                    || \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::isCompletedOcularBookingRow($booking)
+                )) {
                     continue;
                 }
                 $dateKey = Carbon::parse($sr->start_time, $tz)->toDateString();
@@ -336,6 +362,22 @@ class CalendarSummaryController extends Controller
             }
         }
 
+        // ── 2b. Technician Status Schedules (Leave, Vacation, Suspended, Absent) ──
+        $statusSchedulesByTech = [];
+        $activeMonthStatuses = [];
+        if (Schema::hasTable('technician_status_schedules')) {
+            $statusRows = TechnicianStatusSchedule::query()
+                ->overlappingRange($monthStart->toDateString(), $monthEnd->toDateString())
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($statusRows as $sr) {
+                $tid = (int) $sr->technician_id;
+                $statusSchedulesByTech[$tid][] = $sr;
+                $activeMonthStatuses[] = $sr->toSummaryArray();
+            }
+        }
+
         // ── Assemble Per-Day Map ────────────────────────────────────────────
         $days = [];
         $cursor = $monthStart->copy();
@@ -348,12 +390,51 @@ class CalendarSummaryController extends Controller
 
             $available = [];
             $assigned = [];
+            $unavailable = [];
             $off = [];
 
             foreach ($filteredTechList as $tech) {
                 $tid = $tech['user_id'];
                 $jobs = array_values($techJobsByDate[$dateKey][$tid] ?? []);
-                if (! empty($jobs)) {
+                $activeStatus = null;
+                foreach ($statusSchedulesByTech[$tid] ?? [] as $candidateStatus) {
+                    if ($candidateStatus->coversDate($dateKey)) {
+                        $activeStatus = $candidateStatus;
+                        break;
+                    }
+                }
+
+                if ($activeStatus !== null) {
+                    $statusSummary = $activeStatus->toSummaryArray();
+                    $unavailableEntry = [
+                        'user_id' => $tid,
+                        'name' => $tech['name'],
+                        'role_label' => $tech['role_label'],
+                        'status_schedule_id' => $statusSummary['id'],
+                        'status' => $statusSummary['status'],
+                        'start_date' => $statusSummary['start_date'],
+                        'end_date' => $statusSummary['end_date'],
+                        'duration_days' => $statusSummary['duration_days'],
+                        'reason' => $statusSummary['reason'],
+                        'is_status_override' => true,
+                        'has_conflict' => ! empty($jobs),
+                        'jobs' => $jobs,
+                    ];
+                    $unavailable[] = $unavailableEntry;
+                    $off[] = $unavailableEntry;
+
+                    if (! empty($jobs)) {
+                        $assigned[] = [
+                            'user_id' => $tid,
+                            'name' => $tech['name'],
+                            'role_label' => $tech['role_label'],
+                            'job_count' => count($jobs),
+                            'jobs' => $jobs,
+                            'unavailable_status' => $statusSummary['status'],
+                            'status_schedule_id' => $statusSummary['id'],
+                        ];
+                    }
+                } elseif (! empty($jobs)) {
                     $assigned[] = [
                         'user_id' => $tid,
                         'name' => $tech['name'],
@@ -388,10 +469,12 @@ class CalendarSummaryController extends Controller
                 'availability' => [
                     'available_count' => count($available),
                     'assigned_count' => count($assigned),
+                    'unavailable_count' => count($unavailable),
                     'off_count' => count($off),
                     'total_count' => count($filteredTechList),
                     'available' => $available,
                     'assigned' => $assigned,
+                    'unavailable' => $unavailable,
                     'off' => $off,
                 ],
                 'certificates' => $certsByDate[$dateKey] ?? [],
@@ -407,16 +490,20 @@ class CalendarSummaryController extends Controller
             'days_in_month' => (int) $monthStart->daysInMonth,
             'start_weekday' => (int) $monthStart->dayOfWeek, // 0 = Sun ... 6 = Sat
             'days' => $days,
+            'technicians' => $techList,
+            'technician_statuses' => $activeMonthStatuses,
             'summary' => [
                 'pms_total' => $pmsTotal,
                 'pms_overdue' => $pmsOverdue,
                 'pms_due_soon' => $pmsDueSoon,
                 'pms_upcoming' => $pmsUpcoming,
                 'total_technicians' => count($techList),
+                'unavailable_in_month' => count(array_unique(array_column($activeMonthStatuses, 'technician_id'))),
                 'certs_in_month' => $certsInMonth,
                 'certs_expired_total' => $certsExpiredTotal,
             ],
             'can_edit_pms' => true,
+            'can_manage_technician_status' => $canManageTechnicianStatus,
         ]);
     }
 
@@ -490,5 +577,247 @@ class CalendarSummaryController extends Controller
                 'last_reminded_due_date' => $updated->last_reminded_due_date,
             ],
         ]);
+    }
+
+    /**
+     * POST .../{role}/calendar-summary/technician-status
+     * Create or update a technician unavailability status (Leave, Vacation, Suspended, Absent).
+     * Strictly authorized for Super Admin (1) and Manager (2) only.
+     */
+    public function storeTechnicianStatus(Request $request): JsonResponse
+    {
+        $actor = $this->authorizeStatusManager($request);
+
+        $validated = $request->validate([
+            'id' => ['nullable', 'integer'],
+            'technician_id' => ['required', 'integer', 'exists:users,user_id'],
+            'status' => ['required', 'string', Rule::in(TechnicianStatusSchedule::ALLOWED_STATUSES)],
+            'start_date' => ['required', 'date_format:Y-m-d'],
+            'end_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $technician = User::where('user_id', (int) $validated['technician_id'])
+            ->whereIn('role_id', [5, 7])
+            ->first();
+
+        if (! $technician) {
+            throw ValidationException::withMessages([
+                'technician_id' => ['Selected user must be a Technician or Head Technician.'],
+            ]);
+        }
+
+        $status = $validated['status'];
+        $startDate = $validated['start_date'];
+        $endDate = $validated['end_date'] ?? null;
+
+        if (in_array($status, [TechnicianStatusSchedule::STATUS_LEAVE, TechnicianStatusSchedule::STATUS_VACATION], true) && empty($endDate)) {
+            throw ValidationException::withMessages([
+                'end_date' => ["An end date is required when setting {$status} status."],
+            ]);
+        }
+
+        if ($status === TechnicianStatusSchedule::STATUS_ABSENT && empty($endDate)) {
+            $endDate = $startDate;
+        }
+
+        $reason = isset($validated['reason']) && trim($validated['reason']) !== ''
+            ? trim($validated['reason'])
+            : null;
+
+        $record = DB::transaction(function () use ($validated, $technician, $status, $startDate, $endDate, $reason, $actor) {
+            $existingId = ! empty($validated['id']) ? (int) $validated['id'] : null;
+
+            TechnicianStatusSchedule::query()
+                ->where('technician_id', (int) $technician->user_id)
+                ->when($existingId !== null, fn ($q) => $q->where('id', '!=', $existingId))
+                ->overlappingRange($startDate, $endDate)
+                ->update(['is_active' => false, 'updated_at' => now()]);
+
+            if ($existingId !== null) {
+                $existing = TechnicianStatusSchedule::where('id', $existingId)
+                    ->where('technician_id', (int) $technician->user_id)
+                    ->first();
+                if ($existing) {
+                    $existing->update([
+                        'status' => $status,
+                        'start_date' => $startDate,
+                        'end_date' => $endDate,
+                        'reason' => $reason,
+                        'set_by' => (int) $actor->user_id,
+                        'is_active' => true,
+                    ]);
+
+                    return $existing->fresh();
+                }
+            }
+
+            return TechnicianStatusSchedule::create([
+                'technician_id' => (int) $technician->user_id,
+                'status' => $status,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'reason' => $reason,
+                'set_by' => (int) $actor->user_id,
+                'is_active' => true,
+            ]);
+        });
+
+        $conflictingBookings = $this->findConflictingBookingsForTechnician(
+            (int) $technician->user_id,
+            $startDate,
+            $endDate
+        );
+
+        if (Schema::hasTable('activity_logs')) {
+            try {
+                DB::table('activity_logs')->insert([
+                    'user_id' => (int) $actor->user_id,
+                    'action_type' => 'TECHNICIAN_STATUS_SET',
+                    'description' => sprintf(
+                        'Set technician %s (#%d) status to %s (%s%s).%s',
+                        $technician->name,
+                        $technician->user_id,
+                        $status,
+                        $startDate,
+                        $endDate ? " to {$endDate}" : ' - until lifted',
+                        $reason ? " Reason: {$reason}" : ''
+                    ),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } catch (\Throwable $e) {
+                // Non-fatal
+            }
+        }
+
+        $message = count($conflictingBookings) > 0
+            ? sprintf(
+                'Status updated to %s for %s. Warning: %d active booking(s) overlap these dates.',
+                $status,
+                $technician->name,
+                count($conflictingBookings)
+            )
+            : sprintf('Status updated to %s for %s.', $status, $technician->name);
+
+        return response()->json([
+            'message' => $message,
+            'data' => array_merge($record->toSummaryArray(), [
+                'technician_name' => $technician->name,
+            ]),
+            'conflicting_bookings' => $conflictingBookings,
+        ]);
+    }
+
+    /**
+     * DELETE .../{role}/calendar-summary/technician-status/{id}
+     * Clear / lift an active technician status back to Available.
+     * Strictly authorized for Super Admin (1) and Manager (2) only.
+     */
+    public function destroyTechnicianStatus(Request $request, int $id): JsonResponse
+    {
+        $actor = $this->authorizeStatusManager($request);
+
+        $record = TechnicianStatusSchedule::with('technician')->find($id);
+        if (! $record) {
+            abort(404, 'Technician status schedule not found.');
+        }
+
+        $techName = $record->technician?->name ?? ('Technician #' . $record->technician_id);
+        $prevStatus = $record->status;
+
+        $record->update([
+            'is_active' => false,
+        ]);
+
+        if (Schema::hasTable('activity_logs')) {
+            try {
+                DB::table('activity_logs')->insert([
+                    'user_id' => (int) $actor->user_id,
+                    'action_type' => 'TECHNICIAN_STATUS_CLEARED',
+                    'description' => sprintf(
+                        'Cleared %s status (#%d) for %s — restored to Available.',
+                        $prevStatus,
+                        $record->id,
+                        $techName
+                    ),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } catch (\Throwable $e) {
+                // Non-fatal
+            }
+        }
+
+        return response()->json([
+            'message' => sprintf('%s is now Available.', $techName),
+            'cleared_id' => (int) $record->id,
+            'technician_id' => (int) $record->technician_id,
+        ]);
+    }
+
+    /**
+     * Find active bookings assigned to $technicianId overlapping [$startDate, $endDate].
+     */
+    protected function findConflictingBookingsForTechnician(int $technicianId, string $startDate, ?string $endDate): array
+    {
+        $tz = config('app.timezone', 'Asia/Manila');
+        $query = Booking::with(['client', 'service'])
+            ->whereNotIn('booking_status', ['Cancelled', 'Rejected', 'Failed', 'Completed'])
+            ->where('scheduled_date', '>=', $startDate . ' 00:00:00');
+
+        if ($endDate !== null) {
+            $query->where('scheduled_date', '<=', $endDate . ' 23:59:59');
+        }
+
+        $teamIds = Schema::hasTable('technician_team_members')
+            ? DB::table('technician_team_members')
+                ->where('technician_id', $technicianId)
+                ->pluck('team_id')
+                ->map(fn ($id) => (int) $id)
+                ->all()
+            : [];
+
+        $candidates = $query->orderBy('scheduled_date')->get();
+        $conflicts = [];
+
+        foreach ($candidates as $b) {
+            $matched = ((int) ($b->assigned_tech_id ?? 0) === $technicianId)
+                || ((int) ($b->lead_technician_id ?? 0) === $technicianId)
+                || ((int) ($b->assistant_technician_id ?? 0) === $technicianId)
+                || (! empty($b->assigned_team_id) && in_array((int) $b->assigned_team_id, $teamIds, true));
+
+            if (! $matched && is_array($b->service_details)) {
+                foreach (($b->service_details['assigned_technicians'] ?? []) as $at) {
+                    if ((int) ($at['user_id'] ?? 0) === $technicianId) {
+                        $matched = true;
+                        break;
+                    }
+                }
+                if (! $matched) {
+                    foreach (($b->service_details['ocular_personnel'] ?? []) as $op) {
+                        if ((int) ($op['user_id'] ?? 0) === $technicianId) {
+                            $matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ($matched) {
+                $sched = $b->scheduled_date ? Carbon::parse($b->scheduled_date, $tz) : null;
+                $conflicts[] = [
+                    'booking_id' => (int) $b->booking_id,
+                    'booking_ref' => 'BK-' . str_pad((string) $b->booking_id, 4, '0', STR_PAD_LEFT),
+                    'scheduled_date' => $sched?->toDateString(),
+                    'scheduled_formatted' => $sched?->format('M j, Y g:i A'),
+                    'client_name' => $b->client?->name ?? 'Customer',
+                    'service_name' => $b->service?->service_name ?? 'Service',
+                    'booking_status' => $b->booking_status,
+                ];
+            }
+        }
+
+        return $conflicts;
     }
 }

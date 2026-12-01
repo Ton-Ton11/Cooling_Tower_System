@@ -15,7 +15,11 @@ const cfg = {
     partially_approved: INDIGO,
     "Pending Verification": AMBER,
     "Pending Review": AMBER,
+    "Pending Down Payment Review": AMBER,
     "Pending Payment Review": AMBER,
+    "Awaiting Installation Schedule": AMBER,
+    Leave: AMBER,
+    Absent: AMBER,
     "Under Review": AMBER,
     "Reschedule Notice": AMBER,
     "Payment Incomplete": AMBER,
@@ -46,6 +50,11 @@ const cfg = {
     Material: BLUE,
     "Warranty Reserved": BLUE,
     "Awaiting Fulfillment Choice": BLUE,
+    "Pending Fulfillment Selection": BLUE,
+    "Awaiting Pickup": BLUE,
+    "Awaiting Delivery": BLUE,
+    "Installation Scheduled": BLUE,
+    Vacation: BLUE,
     "Ready for Pickup": BLUE,
     "Scheduled for Replacement": BLUE,
 
@@ -67,6 +76,8 @@ const cfg = {
 
     Rejected: RED,
     rejected: RED,
+    "Down Payment Rejected": RED,
+    Suspended: RED,
     Invalid: RED,
     Voided: RED,
     Cancelled: RED,
@@ -85,6 +96,9 @@ const cfg = {
     Archived: SLATE,
     Deactivated: SLATE,
     Draft: SLATE,
+    None: SLATE,
+    "Not Applicable": SLATE,
+    "No Warranty / N/A": SLATE,
 };
 
 function StatusBadge({ status }) {

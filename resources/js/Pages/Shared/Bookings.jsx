@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePage } from "@inertiajs/react";
 import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
+import BookingCalendarPicker from "../../Components/BookingCalendarPicker";
 import MaintenanceReminderCountdown from "../../Components/MaintenanceReminderCountdown";
 import {
     SUPER_ADMIN_ENDPOINTS,
@@ -13,9 +14,27 @@ import {
 import {
     toLocalYmd,
     isSundayDate,
+    resolveScheduleSlots,
+    getTodayLocalYmd,
     MAX_DAILY_SLOTS,
     MAX_JOBS_PER_TEAM_PER_DAY,
 } from "../../utils/bookingSchedule";
+
+const getTechUnavailableStatusOnDate = (tech, dateYmd) => {
+    if (!tech || !dateYmd) return null;
+    const schedules = Array.isArray(tech.status_schedules)
+        ? tech.status_schedules
+        : [];
+    return (
+        schedules.find(
+            (s) =>
+                s &&
+                s.is_active !== false &&
+                s.start_date <= dateYmd &&
+                (!s.end_date || s.end_date >= dateYmd),
+        ) || null
+    );
+};
 
 const tabs = [
     "All",
@@ -208,7 +227,9 @@ const buildAssignedTechRows = (booking) => {
 function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMeta = null, defaultTab = "All" }) {
     const { auth } = usePage().props;
     const currentUser = auth?.user;
-    const isSuperAdmin = Number(currentUser?.role_id) === 1;
+    const roleId = Number(currentUser?.role_id);
+    const isSuperAdmin = roleId === 1;
+    const canConfirmCompletion = [1, 2].includes(roleId);
     const ep = endpoints ?? SUPER_ADMIN_ENDPOINTS;
     const initialTab = navMeta?.tab || defaultTab || "All";
     const [tab, setTab] = useState(initialTab);
@@ -222,7 +243,34 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
     const [adminAssistants, setAdminAssistants] = useState([]);
     const [unitOrders, setUnitOrders] = useState([]);
     const [teams, setTeams] = useState([]);
+    const [scheduleConfig, setScheduleConfig] = useState(null);
     const [loading, setLoading] = useState(true);
+
+    // Deliver & Install Scheduling Modal State
+    const [scheduleOrderModal, setScheduleOrderModal] = useState(null);
+    const [scheduleOrderForm, setScheduleOrderForm] = useState({
+        scheduled_date: "",
+        preferred_time: "08:00",
+        lead_technician_id: "",
+        assistant_technician_id: "",
+        additional_technician_ids: [],
+        delivery_fee: "500",
+        override_unavailable: false,
+        override_reason: "",
+        notes: "",
+    });
+    const [schedulingOrder, setSchedulingOrder] = useState(false);
+
+    // Staff Reschedule Booking Modal State
+    const [rescheduleModal, setRescheduleModal] = useState(null);
+    const [rescheduleForm, setRescheduleForm] = useState({
+        scheduled_date: "",
+        preferred_time: "08:00",
+        reason: "",
+        override_unavailable: false,
+        override_reason: "",
+    });
+    const [rescheduling, setRescheduling] = useState(false);
     const [assigning, setAssigning] = useState(false);
     const [completing, setCompleting] = useState(false);
     const [approveModal, setApproveModal] = useState(null);
@@ -343,6 +391,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 setUnitOrders(
                     Array.isArray(data?.unit_orders) ? data.unit_orders : [],
                 );
+                setScheduleConfig(data?.schedule_config || null);
                 if (Array.isArray(data?.teams)) {
                     setTeams(data.teams);
                 } else if (ep.teams) {
@@ -368,6 +417,155 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
     useEffect(() => {
         fetchBookings();
     }, [fetchBookings]);
+
+    const scheduleSlots = useMemo(
+        () => resolveScheduleSlots(scheduleConfig),
+        [scheduleConfig],
+    );
+
+    const openScheduleOrderModal = (ord) => {
+        setScheduleOrderModal(ord);
+        setScheduleOrderForm({
+            scheduled_date: "",
+            preferred_time: "08:00",
+            lead_technician_id: ord.ocular_lead_technician_id
+                ? String(ord.ocular_lead_technician_id)
+                : "",
+            assistant_technician_id: "",
+            additional_technician_ids: [],
+            delivery_fee: String(
+                Number(ord.delivery_fee || 0) > 0 ? Number(ord.delivery_fee) : 500,
+            ),
+            override_unavailable: false,
+            override_reason: "",
+            notes: "",
+        });
+    };
+
+    const handleScheduleOrderSubmit = async (e) => {
+        e?.preventDefault?.();
+        if (!scheduleOrderModal?.order_id || !ep.scheduleUnitOrderInstallation) return;
+        if (!scheduleOrderForm.scheduled_date) {
+            addToast("Select an installation date.", "error");
+            return;
+        }
+        if (!scheduleOrderForm.lead_technician_id) {
+            addToast("Select a Lead Technician.", "error");
+            return;
+        }
+        if (scheduleOrderForm.override_unavailable && !scheduleOrderForm.override_reason.trim()) {
+            addToast("Enter a brief override reason.", "error");
+            return;
+        }
+        setSchedulingOrder(true);
+        try {
+            const payload = {
+                scheduled_date: scheduleOrderForm.scheduled_date,
+                preferred_time: scheduleOrderForm.preferred_time || "08:00",
+                lead_technician_id: Number(scheduleOrderForm.lead_technician_id),
+                assistant_technician_id: scheduleOrderForm.assistant_technician_id
+                    ? Number(scheduleOrderForm.assistant_technician_id)
+                    : null,
+                additional_technician_ids: (
+                    scheduleOrderForm.additional_technician_ids || []
+                )
+                    .map(Number)
+                    .filter(
+                        (id) =>
+                            id > 0 &&
+                            id !== Number(scheduleOrderForm.lead_technician_id) &&
+                            id !== Number(scheduleOrderForm.assistant_technician_id || 0),
+                    ),
+                delivery_fee:
+                    scheduleOrderForm.delivery_fee !== ""
+                        ? Number(scheduleOrderForm.delivery_fee)
+                        : null,
+                override_unavailable: Boolean(scheduleOrderForm.override_unavailable),
+                override_reason: scheduleOrderForm.override_unavailable
+                    ? scheduleOrderForm.override_reason.trim()
+                    : null,
+                notes: scheduleOrderForm.notes.trim() || null,
+            };
+            const { data } = await window.axios.post(
+                ep.scheduleUnitOrderInstallation(scheduleOrderModal.order_id),
+                payload,
+            );
+            addToast(data?.message || "Deliver & Install scheduled.");
+            setScheduleOrderModal(null);
+            await fetchBookings(false);
+            onDataChanged?.();
+        } catch (error) {
+            addToast(
+                extractErrorMessage(error, "Failed to schedule Deliver & Install."),
+                "error",
+            );
+        } finally {
+            setSchedulingOrder(false);
+        }
+    };
+
+    const openRescheduleModal = (booking) => {
+        const curYmd = booking?.scheduled_date ? toLocalYmd(booking.scheduled_date) : "";
+        let curTime24 = "08:00";
+        if (booking?.scheduled_date) {
+            const d = new Date(booking.scheduled_date);
+            if (!Number.isNaN(d.getTime())) {
+                const hh = String(d.getHours()).padStart(2, "0");
+                const mm = String(d.getMinutes()).padStart(2, "0");
+                const candidate = `${hh}:${mm}`;
+                if (scheduleSlots.allSlots.some((s) => s.time === candidate)) {
+                    curTime24 = candidate;
+                }
+            }
+        }
+        setRescheduleModal(booking);
+        setRescheduleForm({
+            scheduled_date: curYmd || "",
+            preferred_time: curTime24,
+            reason: "",
+            override_unavailable: false,
+            override_reason: "",
+        });
+    };
+
+    const handleRescheduleSubmit = async (e) => {
+        e?.preventDefault?.();
+        if (!rescheduleModal?.booking_id || !ep.rescheduleBooking) return;
+        if (!rescheduleForm.scheduled_date) {
+            addToast("Select a new date.", "error");
+            return;
+        }
+        if (rescheduleForm.override_unavailable && !rescheduleForm.override_reason.trim()) {
+            addToast("Enter a brief override reason.", "error");
+            return;
+        }
+        setRescheduling(true);
+        try {
+            const { data } = await window.axios.patch(
+                ep.rescheduleBooking(rescheduleModal.booking_id),
+                {
+                    scheduled_date: rescheduleForm.scheduled_date,
+                    preferred_time: rescheduleForm.preferred_time || "08:00",
+                    reason: rescheduleForm.reason.trim() || null,
+                    override_unavailable: Boolean(rescheduleForm.override_unavailable),
+                    override_reason: rescheduleForm.override_unavailable
+                        ? rescheduleForm.override_reason.trim()
+                        : null,
+                },
+            );
+            addToast(data?.message || "Booking rescheduled.");
+            setRescheduleModal(null);
+            await fetchBookings(false);
+            onDataChanged?.();
+        } catch (error) {
+            addToast(
+                extractErrorMessage(error, "Failed to reschedule booking."),
+                "error",
+            );
+        } finally {
+            setRescheduling(false);
+        }
+    };
 
     const filtered = useMemo(
         () =>
@@ -689,11 +887,6 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
 
     const handleCompleteBooking = async () => {
         if (completing || !completeModal) return;
-        const hasLinkedUnitOrder = Boolean(completeModal.ac_unit_order);
-        if (hasLinkedUnitOrder && !purchaseReceiptFile) {
-            addToast("Please upload a picture of the AC unit purchase receipt to confirm unit sale.", "error");
-            return;
-        }
         const turnover = completeModal.payment_turnover || completeModal.service_details?.payment_turnover || {};
         const reqByName = (completionForm.requested_by_name || completeModal.client_name || "Customer").trim();
         const amountVal = completionForm.amount_turned_over !== ""
@@ -703,33 +896,14 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
         setCompleting(true);
         try {
             const completeEndpoint = ep.completeBooking ? ep.completeBooking(completeModal.booking_id) : `/manager/bookings/${completeModal.booking_id}/complete`;
-            let res;
-            if (hasLinkedUnitOrder && purchaseReceiptFile) {
-                const fd = new FormData();
-                fd.append("requested_by_name", reqByName);
-                fd.append("payment_verified", "1");
-                if (amountVal !== null && Number.isFinite(amountVal)) {
-                    fd.append("amount_turned_over", String(amountVal));
-                }
-                if (completionForm.verification_notes.trim()) {
-                    fd.append("verification_notes", completionForm.verification_notes.trim());
-                }
-                fd.append("purchase_receipt_image", purchaseReceiptFile);
-                res = await window.axios.post(completeEndpoint, fd, {
-                    headers: { "Content-Type": "multipart/form-data" },
-                });
-            } else {
-                res = await window.axios.patch(completeEndpoint, {
-                    requested_by_name: reqByName,
-                    payment_verified: 1,
-                    amount_turned_over: amountVal,
-                    verification_notes: completionForm.verification_notes.trim() || null,
-                });
-            }
+            const res = await window.axios.patch(completeEndpoint, {
+                requested_by_name: reqByName,
+                payment_verified: 1,
+                amount_turned_over: amountVal,
+                verification_notes: completionForm.verification_notes.trim() || null,
+            });
             addToast(res.data?.message || `Booking #${completeModal.booking_id} confirmed and declared completed!`);
             setCompleteModal(null);
-            setPurchaseReceiptFile(null);
-            setPurchaseReceiptPreview("");
             await fetchBookings(false);
             onDataChanged?.();
         } catch (error) {
@@ -884,10 +1058,74 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
             </div>
 
             {(() => {
+                const awaitingInstallOrders = unitOrders.filter(
+                    (o) => o.order_status === "Awaiting Installation Schedule",
+                );
+                if (awaitingInstallOrders.length === 0) return null;
+                return (
+                    <div className="card" style={{ padding: 18, marginBottom: 16, borderLeft: "4px solid #0284C7" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                            <p className="section-label" style={{ margin: 0 }}>
+                                Awaiting Deliver &amp; Install Schedule ({awaitingInstallOrders.length})
+                            </p>
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                            {awaitingInstallOrders.map((ord) => (
+                                <div
+                                    key={ord.order_id}
+                                    style={{
+                                        display: "flex",
+                                        justifyContent: "space-between",
+                                        alignItems: "center",
+                                        flexWrap: "wrap",
+                                        gap: 10,
+                                        padding: "10px 14px",
+                                        borderRadius: 10,
+                                        background: "#F0F9FF",
+                                        border: "1px solid #BAE6FD",
+                                        fontSize: 12,
+                                    }}
+                                >
+                                    <div>
+                                        <span style={{ fontWeight: 700, color: "#1E2F5F" }}>
+                                            Order #{ord.order_id} · {ord.customer_name || "Customer"}
+                                        </span>
+                                        <span style={{ marginLeft: 8, padding: "2px 8px", borderRadius: 6, background: "#E0F2FE", color: "#0369A1", fontWeight: 700, fontSize: 11 }}>
+                                            Deliver &amp; Install
+                                        </span>
+                                        <div style={{ color: "#475569", marginTop: 3 }}>
+                                            <strong>{ord.unit_brand || ord.brand} {ord.unit_model || ord.model}</strong> ({ord.unit_horsepower || ord.horsepower} HP)
+                                            {" · "}DP Paid: {formatCurrency(ord.down_payment ?? ord.down_payment_amount)}
+                                            {" · "}Balance: <strong>{formatCurrency(ord.remaining_balance ?? ord.remaining_unit_balance)}</strong>
+                                            {ord.ocular_lead_technician_name && (
+                                                <>
+                                                    {" · "}Ocular Tech: <strong style={{ color: "#0369A1" }}>{ord.ocular_lead_technician_name}</strong>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                    {!readOnly && ep.scheduleUnitOrderInstallation && (
+                                        <button
+                                            type="button"
+                                            className="btn-primary"
+                                            style={{ padding: "6px 12px", fontSize: 11 }}
+                                            onClick={() => openScheduleOrderModal(ord)}
+                                        >
+                                            Schedule Install
+                                        </button>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {(() => {
                 const pendingStandaloneOrders = unitOrders.filter(
                     (o) =>
                         ["pickup", "delivery"].includes(o.fulfillment_type) &&
-                        !["Completed", "Cancelled"].includes(o.order_status),
+                        !["Completed", "Cancelled", "Pending Down Payment Review", "Down Payment Rejected", "Pending Fulfillment Selection"].includes(o.order_status),
                 );
                 if (pendingStandaloneOrders.length === 0) return null;
                 return (
@@ -1028,6 +1266,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                         "Payment Incomplete",
                                         "Reschedule Notice",
                                         "Approved",
+                                    ].includes(booking.booking_status);
+                                    const canReschedule = [
+                                        "Pending",
+                                        "Approved",
+                                        "Dispatched",
+                                        "Reschedule Notice",
                                     ].includes(booking.booking_status);
                                     const canComplete = [
                                         "In-Progress",
@@ -1330,7 +1574,21 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             Manage
                                                         </button>
                                                     )}
-                                                    {canComplete && !readOnly && (isFailedPending || isFailedInvalid) && (
+                                                    {canReschedule && !readOnly && ep.rescheduleBooking && (
+                                                        <button
+                                                            type="button"
+                                                            className="btn-secondary"
+                                                            style={{
+                                                                padding: "5px 9px",
+                                                                fontSize: 11,
+                                                                whiteSpace: "nowrap",
+                                                            }}
+                                                            onClick={() => openRescheduleModal(booking)}
+                                                        >
+                                                            Reschedule
+                                                        </button>
+                                                    )}
+                                                    {canComplete && canConfirmCompletion && ep.reviewFailedBooking && !readOnly && (isFailedPending || isFailedInvalid) && (
                                                         <button
                                                             type="button"
                                                             onClick={() => openFailedReviewModal(booking)}
@@ -1349,7 +1607,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             {isFailedPending ? "Review Failed" : "Failed Status"}
                                                         </button>
                                                     )}
-                                                    {canComplete && !readOnly && (
+                                                    {canComplete && canConfirmCompletion && ep.completeBooking && !readOnly && (
                                                         <button
                                                             className="btn-secondary"
                                                             disabled={!isTurnoverSubmitted}
@@ -1375,7 +1633,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             Complete
                                                         </button>
                                                     )}
-                                                    {isCompletedBooking && !readOnly && (
+                                                    {isCompletedBooking && canConfirmCompletion && !readOnly && (
                                                         isSuperAdmin ? (
                                                             <button
                                                                 type="button"
@@ -1587,21 +1845,45 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     otherFixedSlots + Math.ceil((otherStandardTechsSum + plannedTechCount + 1) / 2) <= MAX_DAILY_SLOTS &&
                     (plannedTechCount < technicians.length || technicians.length === 0);
 
+                const getTechStatusOnModalDate = (techId) => {
+                    if (!modalDateYmd || !techId) return null;
+                    const tObj = technicians.find((t) => Number(t.user_id) === Number(techId));
+                    return getTechUnavailableStatusOnDate(tObj, modalDateYmd);
+                };
+
+                const isDeliverInstallModal = Boolean(
+                    approveModal?.service_details?.ac_unit_order_id ||
+                        approveModal?.ac_unit_order_id,
+                );
+
                 const anySelectedTechBusy = currentSelectedTechIds.some(
                     (tid) => getTechDailyCount(tid) >= MAX_JOBS_PER_TEAM_PER_DAY,
                 );
+                const selectedUnavailableTechs = (isOcularModal ? selectedOcularIds : currentSelectedTechIds)
+                    .map((tid) => {
+                        const st = getTechStatusOnModalDate(tid);
+                        if (!st) return null;
+                        const tObj = technicians.find((t) => Number(t.user_id) === Number(tid));
+                        return { name: tObj?.full_name || `Tech #${tid}`, status: st.status };
+                    })
+                    .filter(Boolean);
+                const anySelectedTechUnavailable = selectedUnavailableTechs.length > 0;
                 const hasIncompleteAdditional = emptyTeamRows > 0 || emptyTechRows > 0;
 
                 const exceedsDailyLimit =
                     isApproveSelected &&
                     (isOcularModal
-                        ? (isDateSlotsFull || isModalDateSunday)
-                        : (anySelectedTechBusy || isDateSlotsFull || isModalDateSunday));
+                        ? (isDateSlotsFull || isModalDateSunday || anySelectedTechUnavailable)
+                        : (anySelectedTechBusy || anySelectedTechUnavailable || isDateSlotsFull || isModalDateSunday));
+
+                const hasValidTechCount = isDeliverInstallModal
+                    ? Boolean(assignment.lead_technician_id)
+                    : isBothSelected;
 
                 const canConfirmManage = isApproveSelected
                     ? (isOcularModal
                         ? ocularCountValid && !exceedsDailyLimit
-                        : isBothSelected && !exceedsDailyLimit && !hasIncompleteAdditional)
+                        : hasValidTechCount && !exceedsDailyLimit && !hasIncompleteAdditional)
                     : true;
 
                 // Customer uploaded payment proof(s)
@@ -2014,6 +2296,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                 const availableSupportTechs = technicians.filter((tech) => {
                     const uid = Number(tech.user_id);
                     if (currentSelectedTechIds.includes(uid)) return false;
+                    if (getTechUnavailableStatusOnDate(tech, modalDateYmd)) return false;
                     return getTechDailyCount(uid) < MAX_JOBS_PER_TEAM_PER_DAY;
                 });
 
@@ -2290,10 +2573,13 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 full_name: t.full_name || t.name,
                                                 role_label: "Technician",
                                                 is_admin_asst: false,
+                                                unavailStatus: getTechUnavailableStatusOnDate(t, modalDateYmd),
                                             })),
                                         ].map((person) => {
                                             const isChecked = selectedOcularIds.includes(person.user_id);
                                             const isMaxReached = !isChecked && selectedOcularIds.length >= 4;
+                                            const isUnavail = !isChecked && Boolean(person.unavailStatus);
+                                            const isDisabled = isMaxReached || isUnavail;
                                             const checkboxId = `ocular-person-${person.user_id}`;
                                             return (
                                                 <label
@@ -2307,9 +2593,9 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                         padding: "8px 10px",
                                                         borderRadius: 9,
                                                         border: `1.5px solid ${isChecked ? "#2563EB" : "#E2E8F0"}`,
-                                                        background: isChecked ? "#EFF6FF" : "#FFFFFF",
-                                                        cursor: isMaxReached ? "not-allowed" : "pointer",
-                                                        opacity: isMaxReached ? 0.55 : 1,
+                                                        background: isChecked ? "#EFF6FF" : isDisabled ? "#F8FAFC" : "#FFFFFF",
+                                                        cursor: isDisabled ? "not-allowed" : "pointer",
+                                                        opacity: isDisabled ? 0.55 : 1,
                                                     }}
                                                 >
                                                     <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
@@ -2317,7 +2603,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             id={checkboxId}
                                                             type="checkbox"
                                                             checked={isChecked}
-                                                            disabled={isMaxReached}
+                                                            disabled={isDisabled}
                                                             onChange={() => {
                                                                 setAssignment((prev) => {
                                                                     const cur = Array.isArray(prev.ocular_personnel_ids) ? prev.ocular_personnel_ids : [];
@@ -2328,23 +2614,37 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                     return { ...prev, ocular_personnel_ids: [...cur, person.user_id] };
                                                                 });
                                                             }}
-                                                            style={{ accentColor: "#2563EB", width: 15, height: 15, cursor: isMaxReached ? "not-allowed" : "pointer" }}
+                                                            style={{ accentColor: "#2563EB", width: 15, height: 15, cursor: isDisabled ? "not-allowed" : "pointer" }}
                                                         />
                                                         <span style={{ fontSize: 12, fontWeight: 700, color: "#0F172A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                                             {person.full_name}
                                                         </span>
                                                     </div>
-                                                    <span style={{
-                                                        fontSize: 10,
-                                                        fontWeight: 700,
-                                                        padding: "2px 6px",
-                                                        borderRadius: 5,
-                                                        background: person.is_admin_asst ? "#F4F7FB" : "#EAF2FF",
-                                                        color: person.is_admin_asst ? "#10213F" : "#2563EB",
-                                                        flexShrink: 0,
-                                                    }}>
-                                                        {person.is_admin_asst ? "Admin Asst" : "Tech"}
-                                                    </span>
+                                                    {person.unavailStatus ? (
+                                                        <span style={{
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                            padding: "2px 6px",
+                                                            borderRadius: 5,
+                                                            background: "#FEF3C7",
+                                                            color: "#92400E",
+                                                            flexShrink: 0,
+                                                        }}>
+                                                            {person.unavailStatus.status}
+                                                        </span>
+                                                    ) : (
+                                                        <span style={{
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                            padding: "2px 6px",
+                                                            borderRadius: 5,
+                                                            background: person.is_admin_asst ? "#F4F7FB" : "#EAF2FF",
+                                                            color: person.is_admin_asst ? "#10213F" : "#2563EB",
+                                                            flexShrink: 0,
+                                                        }}>
+                                                            {person.is_admin_asst ? "Admin Asst" : "Tech"}
+                                                        </span>
+                                                    )}
                                                 </label>
                                             );
                                         })}
@@ -2476,12 +2776,15 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     const isPrimary = String(assignment.assigned_team_id) === tidStr;
                                                     const isExtra = selectedAdditionalTeamIds.includes(Number(tm.team_id));
                                                     const isSelected = isPrimary || isExtra;
+                                                    const members = Array.isArray(tm.members) ? tm.members : [];
+                                                    const unavailMemberStatus = members
+                                                        .map((m) => getTechStatusOnModalDate(m?.user_id))
+                                                        .find(Boolean);
                                                     const teamFull = getTeamDailyCount(tm) >= MAX_JOBS_PER_TEAM_PER_DAY;
                                                     const memberOverlap = !isSelected && isTeamMemberAlreadyPickedInOtherSlot(tm, -1, false);
                                                     const slotBlocked = !isSelected && Boolean(assignment.assigned_team_id) && !canAddAnotherTeam;
-                                                    const disabled = !isSelected && (teamFull || memberOverlap || slotBlocked || isModalDateSunday);
+                                                    const disabled = !isSelected && (teamFull || Boolean(unavailMemberStatus) || memberOverlap || slotBlocked || isModalDateSunday);
 
-                                                    const members = Array.isArray(tm.members) ? tm.members : [];
                                                     const memberNames = members
                                                         .map((m) => m.full_name || m.name)
                                                         .filter(Boolean);
@@ -2527,6 +2830,10 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                 ) : isExtra ? (
                                                                     <span style={{ fontSize: 10, fontWeight: 700, background: "#4F46E5", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999 }}>
                                                                         ✓ +1 Slot
+                                                                    </span>
+                                                                ) : unavailMemberStatus ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#FEF3C7", color: "#92400E", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        {unavailMemberStatus.status}
                                                                     </span>
                                                                 ) : teamFull ? (
                                                                     <span style={{ fontSize: 10, fontWeight: 700, background: "#FEE2E2", color: "#B91C1C", padding: "1.5px 7px", borderRadius: 999 }}>
@@ -2650,9 +2957,10 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     const isExtra = selectedAdditionalTechIds.includes(uid);
                                                     const isSelected = isLead || isAsst || isExtra;
                                                     const isFull = getTechDailyCount(uid) >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                    const techUnavail = getTechUnavailableStatusOnDate(tech, modalDateYmd);
                                                     const needsExtraSlot = !isSelected && Boolean(assignment.lead_technician_id && assignment.assistant_technician_id);
                                                     const slotBlocked = needsExtraSlot && !canAddAnotherTechnician;
-                                                    const disabled = !isSelected && (isFull || slotBlocked || isModalDateSunday);
+                                                    const disabled = !isSelected && (isFull || Boolean(techUnavail) || slotBlocked || isModalDateSunday);
                                                     const teamLabel = techToTeamName.get(uid);
 
                                                     return (
@@ -2712,6 +3020,10 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                 <span style={{ fontSize: 10, fontWeight: 700, background: "#4F46E5", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
                                                                     Extra
                                                                 </span>
+                                                            ) : techUnavail ? (
+                                                                <span style={{ fontSize: 10, fontWeight: 700, background: "#FEF3C7", color: "#92400E", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
+                                                                    {techUnavail.status}
+                                                                </span>
                                                             ) : isFull ? (
                                                                 <span style={{ fontSize: 10, fontWeight: 700, background: "#FEE2E2", color: "#B91C1C", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
                                                                     Booked
@@ -2730,6 +3042,8 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                         <div style={{ fontSize: 11, color: "#DC2626", fontWeight: 600 }}>
                                             {isModalDateSunday
                                                 ? "Sunday is a rest day. Please send a Reschedule Notice."
+                                                : anySelectedTechUnavailable
+                                                ? `Unavailable on ${modalDateYmd}: ${selectedUnavailableTechs.map((x) => `${x.name} (${x.status})`).join(", ")}.`
                                                 : isDateSlotsFull
                                                 ? `Exceeds ${MAX_DAILY_SLOTS} daily slots on ${modalDateYmd} (${projectedSlotsOnDate}/${MAX_DAILY_SLOTS}).`
                                                 : `A selected technician already has a job on ${modalDateYmd}.`}
@@ -3083,44 +3397,6 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 />
                                             </a>
                                         </div>
-                                    </div>
-                                )}
-
-                                {/* Confirm AC Unit Purchase Receipt Upload */}
-                                {completeModal.ac_unit_order && (
-                                    <div style={{ background: "#EFF6FF", border: "1px solid #BFDBFE", borderRadius: 12, padding: 14 }}>
-                                        <label
-                                            htmlFor="manager-unit-receipt-upload"
-                                            style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#1E3A8A", marginBottom: 4 }}
-                                        >
-                                            Confirm Unit Purchase — Upload Receipt Picture *
-                                        </label>
-                                        <p style={{ margin: "0 0 8px", fontSize: 11, color: "#475569" }}>
-                                            Upload official receipt photo to mark <strong>{completeModal.ac_unit_order.unit_brand} {completeModal.ac_unit_order.unit_model}</strong> as Sold, reflect in Admin Assistant sales, and activate warranty &amp; spare parts forecasting.
-                                        </p>
-                                        <input
-                                            id="manager-unit-receipt-upload"
-                                            name="purchase_receipt_image"
-                                            type="file"
-                                            accept="image/*"
-                                            required
-                                            className="input-field"
-                                            style={{ background: "#FFFFFF", fontSize: 12, padding: "6px 10px" }}
-                                            onChange={(e) => {
-                                                const f = e.target.files?.[0] || null;
-                                                setPurchaseReceiptFile(f);
-                                                setPurchaseReceiptPreview(f ? URL.createObjectURL(f) : "");
-                                            }}
-                                        />
-                                        {purchaseReceiptPreview && (
-                                            <div style={{ marginTop: 8 }}>
-                                                <img
-                                                    src={purchaseReceiptPreview}
-                                                    alt="Purchase receipt preview"
-                                                    style={{ maxHeight: 140, borderRadius: 8, border: "1px solid #BFDBFE", objectFit: "contain", background: "#FFF" }}
-                                                />
-                                            </div>
-                                        )}
                                     </div>
                                 )}
                             </div>
@@ -4394,6 +4670,441 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     </div>
                 );
             })()}
+
+            {/* Schedule Deliver & Install Modal */}
+            <Modal
+                open={Boolean(scheduleOrderModal)}
+                onCancel={() => !schedulingOrder && setScheduleOrderModal(null)}
+                onClose={() => !schedulingOrder && setScheduleOrderModal(null)}
+                title={`Schedule Deliver & Install — Order #${scheduleOrderModal?.order_id ?? ""}`}
+                subtitle={
+                    scheduleOrderModal
+                        ? `${scheduleOrderModal.customer_name || "Customer"} · ${scheduleOrderModal.unit_brand || scheduleOrderModal.brand} ${scheduleOrderModal.unit_model || scheduleOrderModal.model || ""}`
+                        : undefined
+                }
+                maxWidth={680}
+            >
+                {scheduleOrderModal && (() => {
+                    const selectedDate = scheduleOrderForm.scheduled_date;
+                    const ocularLeadId = scheduleOrderModal.ocular_lead_technician_id
+                        ? Number(scheduleOrderModal.ocular_lead_technician_id)
+                        : null;
+                    const leadTechObj = technicians.find(
+                        (t) => Number(t.user_id) === Number(scheduleOrderForm.lead_technician_id),
+                    );
+                    const leadUnavail = getTechUnavailableStatusOnDate(leadTechObj, selectedDate);
+                    const selectedExtraIds = Array.isArray(scheduleOrderForm.additional_technician_ids)
+                        ? scheduleOrderForm.additional_technician_ids.map(String)
+                        : [];
+                    const additionalTechChoices = technicians.filter(
+                        (t) =>
+                            String(t.user_id) !== String(scheduleOrderForm.lead_technician_id) &&
+                            String(t.user_id) !== String(scheduleOrderForm.assistant_technician_id),
+                    );
+                    const toggleAdditionalTech = (techId) => {
+                        const key = String(techId);
+                        setScheduleOrderForm((p) => {
+                            const cur = Array.isArray(p.additional_technician_ids)
+                                ? p.additional_technician_ids.map(String)
+                                : [];
+                            const next = cur.includes(key)
+                                ? cur.filter((id) => id !== key)
+                                : [...cur, key];
+                            return { ...p, additional_technician_ids: next };
+                        });
+                    };
+
+                    return (
+                        <form onSubmit={handleScheduleOrderSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                            <BookingCalendarPicker
+                                compact
+                                value={scheduleOrderForm.scheduled_date}
+                                onChange={(ymd) =>
+                                    setScheduleOrderForm((p) => ({
+                                        ...p,
+                                        scheduled_date: ymd,
+                                        additional_technician_ids: (
+                                            p.additional_technician_ids || []
+                                        ).filter((id) => {
+                                            const tObj = technicians.find(
+                                                (t) => String(t.user_id) === String(id),
+                                            );
+                                            return !getTechUnavailableStatusOnDate(tObj, ymd);
+                                        }),
+                                    }))
+                                }
+                                scheduleConfig={scheduleConfig}
+                                minDate={getTodayLocalYmd()}
+                                onError={(msg) => addToast(msg, "error")}
+                            />
+
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        Arrival Time
+                                    </label>
+                                    <select
+                                        value={scheduleOrderForm.preferred_time}
+                                        onChange={(e) =>
+                                            setScheduleOrderForm((p) => ({ ...p, preferred_time: e.target.value }))
+                                        }
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    >
+                                        {scheduleSlots.allSlots.map((slot) => (
+                                            <option key={slot.id} value={slot.time}>
+                                                {slot.label} ({slot.badge})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        Delivery Fee (₱)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={scheduleOrderForm.delivery_fee}
+                                        onChange={(e) =>
+                                            setScheduleOrderForm((p) => ({ ...p, delivery_fee: e.target.value }))
+                                        }
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    />
+                                </div>
+                            </div>
+
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        {ocularLeadId ? "Lead Technician (Ocular Tech)" : "Lead Technician"}
+                                    </label>
+                                    <select
+                                        value={scheduleOrderForm.lead_technician_id}
+                                        onChange={(e) => {
+                                            const nextLead = e.target.value;
+                                            setScheduleOrderForm((p) => ({
+                                                ...p,
+                                                lead_technician_id: nextLead,
+                                                assistant_technician_id:
+                                                    String(p.assistant_technician_id) === String(nextLead)
+                                                        ? ""
+                                                        : p.assistant_technician_id,
+                                                additional_technician_ids: (
+                                                    p.additional_technician_ids || []
+                                                ).filter((id) => String(id) !== String(nextLead)),
+                                                override_unavailable: false,
+                                                override_reason: "",
+                                            }));
+                                        }}
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    >
+                                        <option value="">Select Lead Technician</option>
+                                        {technicians.map((t) => {
+                                            const st = getTechUnavailableStatusOnDate(t, selectedDate);
+                                            const isOcular = ocularLeadId && Number(t.user_id) === ocularLeadId;
+                                            return (
+                                                <option
+                                                    key={t.user_id}
+                                                    value={t.user_id}
+                                                    disabled={Boolean(st) && !isOcular && !scheduleOrderForm.override_unavailable}
+                                                >
+                                                    {t.full_name}
+                                                    {isOcular ? " ★ Ocular Tech" : ""}
+                                                    {st ? ` (${st.status})` : ""}
+                                                </option>
+                                            );
+                                        })}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        Assistant Technician (Optional)
+                                    </label>
+                                    <select
+                                        value={scheduleOrderForm.assistant_technician_id}
+                                        onChange={(e) => {
+                                            const nextAsst = e.target.value;
+                                            setScheduleOrderForm((p) => ({
+                                                ...p,
+                                                assistant_technician_id: nextAsst,
+                                                additional_technician_ids: (
+                                                    p.additional_technician_ids || []
+                                                ).filter((id) => String(id) !== String(nextAsst)),
+                                            }));
+                                        }}
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    >
+                                        <option value="">None</option>
+                                        {technicians
+                                            .filter((t) => String(t.user_id) !== String(scheduleOrderForm.lead_technician_id))
+                                            .map((t) => {
+                                                const st = getTechUnavailableStatusOnDate(t, selectedDate);
+                                                return (
+                                                    <option key={t.user_id} value={t.user_id} disabled={Boolean(st)}>
+                                                        {t.full_name}
+                                                        {st ? ` — ${st.status}` : ""}
+                                                    </option>
+                                                );
+                                            })}
+                                    </select>
+                                </div>
+                            </div>
+
+                            {additionalTechChoices.length > 0 && (
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 6 }}>
+                                        Additional Technicians (Optional)
+                                        {selectedExtraIds.length > 0 && (
+                                            <span style={{ marginLeft: 6, color: "#2563EB", fontWeight: 700 }}>
+                                                · {selectedExtraIds.length} selected
+                                            </span>
+                                        )}
+                                    </label>
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                        {additionalTechChoices.map((t) => {
+                                            const st = getTechUnavailableStatusOnDate(t, selectedDate);
+                                            const isSelected = selectedExtraIds.includes(String(t.user_id));
+                                            const isDisabled = Boolean(st) && !isSelected;
+                                            return (
+                                                <button
+                                                    key={t.user_id}
+                                                    type="button"
+                                                    disabled={isDisabled}
+                                                    onClick={() => toggleAdditionalTech(t.user_id)}
+                                                    style={{
+                                                        padding: "5px 10px",
+                                                        borderRadius: 8,
+                                                        fontSize: 11.5,
+                                                        fontWeight: 600,
+                                                        border: isSelected
+                                                            ? "1px solid #2563EB"
+                                                            : "1px solid #CBD5E1",
+                                                        background: isSelected
+                                                            ? "#EFF6FF"
+                                                            : isDisabled
+                                                              ? "#F8FAFC"
+                                                              : "#FFFFFF",
+                                                        color: isSelected
+                                                            ? "#1D4ED8"
+                                                            : isDisabled
+                                                              ? "#94A3B8"
+                                                              : "#334155",
+                                                        cursor: isDisabled ? "not-allowed" : "pointer",
+                                                    }}
+                                                >
+                                                    {isSelected ? "✓ " : "+ "}
+                                                    {t.full_name}
+                                                    {st ? ` (${st.status})` : ""}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            {leadUnavail && (
+                                <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FFFBEB", border: "1px solid #FDE68A", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                                    <span style={{ fontWeight: 700, color: "#92400E" }}>
+                                        {leadTechObj?.full_name} is marked {leadUnavail.status} on {selectedDate}. Select another technician/date or authorize override.
+                                    </span>
+                                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, color: "#78350F", cursor: "pointer" }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={scheduleOrderForm.override_unavailable}
+                                            onChange={(e) =>
+                                                setScheduleOrderForm((p) => ({ ...p, override_unavailable: e.target.checked }))
+                                            }
+                                        />
+                                        Authorize override
+                                    </label>
+                                    {scheduleOrderForm.override_unavailable && (
+                                        <input
+                                            type="text"
+                                            required
+                                            value={scheduleOrderForm.override_reason}
+                                            onChange={(e) =>
+                                                setScheduleOrderForm((p) => ({ ...p, override_reason: e.target.value }))
+                                            }
+                                            placeholder="Brief override reason"
+                                            className="input-field"
+                                            style={{ fontSize: 12, background: "#FFFFFF" }}
+                                        />
+                                    )}
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                    Notes (Optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    value={scheduleOrderForm.notes}
+                                    onChange={(e) =>
+                                        setScheduleOrderForm((p) => ({ ...p, notes: e.target.value }))
+                                    }
+                                    placeholder="Delivery or installation note"
+                                    className="input-field"
+                                    style={{ fontSize: 12 }}
+                                />
+                            </div>
+
+                            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 6, borderTop: "1px solid #E2E8F0" }}>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ fontSize: 12, padding: "7px 14px" }}
+                                    onClick={() => setScheduleOrderModal(null)}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="btn-primary"
+                                    disabled={schedulingOrder}
+                                    style={{ fontSize: 12, padding: "7px 16px" }}
+                                >
+                                    {schedulingOrder ? "Scheduling..." : "Confirm Schedule"}
+                                </button>
+                            </div>
+                        </form>
+                    );
+                })()}
+            </Modal>
+
+            {/* Reschedule Booking Modal */}
+            <Modal
+                open={Boolean(rescheduleModal)}
+                onCancel={() => !rescheduling && setRescheduleModal(null)}
+                onClose={() => !rescheduling && setRescheduleModal(null)}
+                title={`Reschedule Booking #${rescheduleModal?.booking_id ?? ""}`}
+                subtitle={
+                    rescheduleModal
+                        ? `${rescheduleModal.client_name} · ${rescheduleModal.service}`
+                        : undefined
+                }
+                maxWidth={640}
+            >
+                {rescheduleModal && (() => {
+                    const assignedIds = getBookingTechIds(rescheduleModal);
+                    const dateVal = rescheduleForm.scheduled_date;
+                    const conflictingTechs = assignedIds
+                        .map((tid) => {
+                            const tObj = technicians.find((t) => Number(t.user_id) === Number(tid));
+                            const st = getTechUnavailableStatusOnDate(tObj, dateVal);
+                            return st ? { name: tObj?.full_name || `Tech #${tid}`, status: st.status } : null;
+                        })
+                        .filter(Boolean);
+
+                    return (
+                        <form onSubmit={handleRescheduleSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                            <BookingCalendarPicker
+                                compact
+                                value={rescheduleForm.scheduled_date}
+                                onChange={(ymd) =>
+                                    setRescheduleForm((p) => ({ ...p, scheduled_date: ymd }))
+                                }
+                                scheduleConfig={scheduleConfig}
+                                excludeBookingId={rescheduleModal.booking_id}
+                                minDate={getTodayLocalYmd()}
+                                onError={(msg) => addToast(msg, "error")}
+                            />
+
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        New Arrival Time
+                                    </label>
+                                    <select
+                                        value={rescheduleForm.preferred_time}
+                                        onChange={(e) =>
+                                            setRescheduleForm((p) => ({ ...p, preferred_time: e.target.value }))
+                                        }
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    >
+                                        {scheduleSlots.allSlots.map((slot) => (
+                                            <option key={slot.id} value={slot.time}>
+                                                {slot.label} ({slot.badge})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="section-label" style={{ display: "block", marginBottom: 4 }}>
+                                        Reason (Optional)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={rescheduleForm.reason}
+                                        onChange={(e) =>
+                                            setRescheduleForm((p) => ({ ...p, reason: e.target.value }))
+                                        }
+                                        placeholder="e.g. Customer request / tech schedule"
+                                        className="input-field"
+                                        style={{ fontSize: 12 }}
+                                    />
+                                </div>
+                            </div>
+
+                            {conflictingTechs.length > 0 && (
+                                <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FFFBEB", border: "1px solid #FDE68A", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                                    <span style={{ fontWeight: 700, color: "#92400E" }}>
+                                        Assigned technician unavailable on {dateVal}: {conflictingTechs.map((x) => `${x.name} (${x.status})`).join(", ")}.
+                                    </span>
+                                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, color: "#78350F", cursor: "pointer" }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={rescheduleForm.override_unavailable}
+                                            onChange={(e) =>
+                                                setRescheduleForm((p) => ({ ...p, override_unavailable: e.target.checked }))
+                                            }
+                                        />
+                                        Authorize override
+                                    </label>
+                                    {rescheduleForm.override_unavailable && (
+                                        <input
+                                            type="text"
+                                            required
+                                            value={rescheduleForm.override_reason}
+                                            onChange={(e) =>
+                                                setRescheduleForm((p) => ({ ...p, override_reason: e.target.value }))
+                                            }
+                                            placeholder="Brief override reason"
+                                            className="input-field"
+                                            style={{ fontSize: 12, background: "#FFFFFF" }}
+                                        />
+                                    )}
+                                </div>
+                            )}
+
+                            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 6, borderTop: "1px solid #E2E8F0" }}>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ fontSize: 12, padding: "7px 14px" }}
+                                    onClick={() => setRescheduleModal(null)}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="btn-primary"
+                                    disabled={rescheduling}
+                                    style={{ fontSize: 12, padding: "7px 16px" }}
+                                >
+                                    {rescheduling ? "Rescheduling..." : "Save New Schedule"}
+                                </button>
+                            </div>
+                        </form>
+                    );
+                })()}
+            </Modal>
         </div>
     );
 }

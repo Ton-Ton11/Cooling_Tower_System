@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
 import {
@@ -187,6 +187,7 @@ export default function OcularInspections({
     addToast,
     onDataChanged,
     endpoints,
+    onNavigate,
 }) {
     const ep = endpoints || ADMIN_ASSISTANT_ENDPOINTS;
 
@@ -942,6 +943,22 @@ export default function OcularInspections({
 
     // ── Filtered Inspections ────────────────────────────────────────
     const normalizedSearch = normalizeSearchQuery(search);
+    const pendingUnitOrderActionCount = useMemo(
+        () =>
+            inspections.reduce(
+                (acc, b) =>
+                    acc +
+                    (b.orders || []).filter((o) =>
+                        [
+                            "Pending Down Payment Review",
+                            "Awaiting Installation Schedule",
+                        ].includes(o.order_status)
+                    ).length,
+                0
+            ),
+        [inspections]
+    );
+
     const filteredInspections = inspections.filter((b) => {
         if (filterTab === "assigned" && !b.is_assigned_to_me) return false;
         if (filterTab === "tech_submitted" && b.inspection_status !== "Technician Submitted")
@@ -989,15 +1006,31 @@ export default function OcularInspections({
                         customers.
                     </p>
                 </div>
-                {selectedInspection && (
-                    <button
-                        type="button"
-                        onClick={() => setSelectedBookingId(null)}
-                        className="btn-secondary btn-sm self-start"
-                    >
-                        ← Back to All Ocular Inspections
-                    </button>
-                )}
+                <div className="flex items-center gap-2 self-start">
+                    {!selectedInspection && onNavigate && (
+                        <button
+                            type="button"
+                            onClick={() => onNavigate("ac_unit_orders")}
+                            className="btn-secondary btn-sm inline-flex items-center gap-1.5"
+                        >
+                            <span>AC Unit Orders</span>
+                            {pendingUnitOrderActionCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
+                                    {pendingUnitOrderActionCount}
+                                </span>
+                            )}
+                        </button>
+                    )}
+                    {selectedInspection && (
+                        <button
+                            type="button"
+                            onClick={() => setSelectedBookingId(null)}
+                            className="btn-secondary btn-sm"
+                        >
+                            ← Back to All Ocular Inspections
+                        </button>
+                    )}
+                </div>
             </div>
 
             {/* ── Detail / Manage Workspace View ────────────────────────── */}
@@ -1262,8 +1295,13 @@ export default function OcularInspections({
                                         (Tools Only)
                                     </h3>
                                     <p className="text-xs text-gray-500">
-                                        Materials are excluded for Ocular
-                                        Inspection tasks.
+                                        Materials are excluded for Ocular Inspection tasks.
+                                        {selectedInspection.checklist.approved_by_name && (
+                                            <> · Approved by <strong className="text-gray-700">{selectedInspection.checklist.approved_by_name}</strong></>
+                                        )}
+                                        {selectedInspection.checklist.completed_by_name && (
+                                            <> · Completed by <strong className="text-emerald-700">{selectedInspection.checklist.completed_by_name}</strong></>
+                                        )}
                                     </p>
                                 </div>
                                 <div className="flex items-center gap-2">
@@ -1963,116 +2001,35 @@ export default function OcularInspections({
                         )}
                     </div>
 
-                    {/* Section 4: Customer Unit Orders & Confirmed Sales Reflection */}
+                    {/* Linked AC Unit Orders Redirect Banner */}
                     {selectedInspection.orders?.length > 0 && (
-                        <div className="card p-5 space-y-3">
-                            <div>
-                                <h3 className="text-sm font-bold text-gray-900">
-                                    Customer Unit Orders & Sales Reflection
+                        <div className="card p-4 border-blue-200 bg-blue-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="text-xs space-y-0.5">
+                                <h3 className="text-sm font-bold text-slate-900">
+                                    {selectedInspection.orders.length} Linked AC Unit{" "}
+                                    {selectedInspection.orders.length === 1 ? "Order" : "Orders"}
                                 </h3>
-                                <p className="text-xs text-gray-500">
-                                    Tracks customer unit selection, down payment,
-                                    fulfillment mode, and Manager's confirmed
-                                    purchase receipt.
+                                <p className="text-slate-600">
+                                    Review down payments, verify details, and schedule Deliver &amp; Install in{" "}
+                                    <strong>AC Unit Orders</strong>.
                                 </p>
                             </div>
-                            <div className="space-y-2.5">
-                                {selectedInspection.orders.map((ord) => (
-                                    <div
-                                        key={ord.order_id}
-                                        className="p-4 rounded-xl border border-gray-200 bg-gray-50/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                                    >
-                                        <div className="space-y-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className="font-mono text-xs font-bold text-blue-600">
-                                                    Order #{ord.order_id}
-                                                </span>
-                                                <span className="text-sm font-bold text-gray-900">
-                                                    {ord.brand} {ord.model} (
-                                                    {ord.horsepower} HP •{" "}
-                                                    {ord.ac_type} •{" "}
-                                                    {ord.motor_type})
-                                                </span>
-                                                <StatusBadge
-                                                    status={ord.order_status}
-                                                />
-                                                {ord.order_status ===
-                                                    "Completed" && (
-                                                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                                        ✓ Sold & Confirmed by
-                                                        Manager
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <p className="text-xs text-gray-600">
-                                                Unit Price:{" "}
-                                                <strong>
-                                                    ₱
-                                                    {Number(
-                                                        ord.unit_price || 0
-                                                    ).toLocaleString()}
-                                                </strong>{" "}
-                                                • Down Payment:{" "}
-                                                <strong>
-                                                    ₱
-                                                    {Number(
-                                                        ord.down_payment_amount ||
-                                                            0
-                                                    ).toLocaleString()}
-                                                </strong>{" "}
-                                                • Remaining Unit Balance:{" "}
-                                                <strong>
-                                                    ₱
-                                                    {Number(
-                                                        ord.remaining_unit_balance ||
-                                                            0
-                                                    ).toLocaleString()}
-                                                </strong>
-                                            </p>
-                                            <p className="text-xs text-gray-500">
-                                                Payment:{" "}
-                                                <span className="font-semibold text-gray-800">
-                                                    {ord.payment_method}
-                                                </span>{" "}
-                                                • Fulfillment:{" "}
-                                                <span className="font-semibold text-gray-800 capitalize">
-                                                    {String(
-                                                        ord.fulfillment_type ||
-                                                            ""
-                                                    ).replace(/_/g, " & ")}
-                                                </span>
-                                                {ord.unit_inventory_status && (
-                                                    <>
-                                                        {" "}
-                                                        • Inventory Status:{" "}
-                                                        <span className="font-semibold text-emerald-700">
-                                                            {
-                                                                ord.unit_inventory_status
-                                                            }
-                                                        </span>
-                                                    </>
-                                                )}
-                                            </p>
-                                        </div>
-                                        {ord.manager_receipt_url && (
-                                            <a
-                                                href={ord.manager_receipt_url}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                className="btn-secondary btn-sm text-xs self-start"
-                                            >
-                                                View Official Receipt
-                                            </a>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
+                            {onNavigate && (
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate("ac_unit_orders")}
+                                    className="btn-primary btn-sm shrink-0 self-start sm:self-auto"
+                                >
+                                    Manage in AC Unit Orders →
+                                </button>
+                            )}
                         </div>
                     )}
                 </div>
             ) : (
                 /* ── List View ────────────────────────────────────────────── */
-                <div className="card">
+                <div className="space-y-4">
+                    <div className="card">
                     <div className="p-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                             {[
@@ -2257,6 +2214,20 @@ export default function OcularInspections({
                                                                 ✓ Unit Sold
                                                             </span>
                                                         )}
+                                                        {(b.orders || []).some(
+                                                            (o) => o.order_status === "Pending Down Payment Review"
+                                                        ) && (
+                                                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                                                DP Review Needed
+                                                            </span>
+                                                        )}
+                                                        {(b.orders || []).some(
+                                                            (o) => o.order_status === "Awaiting Installation Schedule"
+                                                        ) && (
+                                                            <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">
+                                                                Schedule Install
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </td>
                                                 <td className="py-3 px-4 text-right">
@@ -2292,6 +2263,7 @@ export default function OcularInspections({
                             </table>
                         </div>
                     )}
+                </div>
                 </div>
             )}
 

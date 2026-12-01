@@ -319,7 +319,9 @@ export default function MyBookings({
                         const isCancelled = b.booking_status === "Cancelled";
                         const isOcular = Boolean(b.is_ocular_inspection) || Number(b.service_id) === 4;
                         const hasOcularResults = isOcular && (b.inspection_status === "Submitted" || (Array.isArray(b.ocular_recommendations) && b.ocular_recommendations.length > 0));
-                        const canReschedule = isPending || ["Approved", "In-Progress"].includes(b.booking_status);
+                        const canReschedule = isOcular
+                            ? !isCompleted && !isCancelled && !hasOcularResults && (isPending || b.booking_status === "Approved")
+                            : isPending || ["Approved", "In-Progress"].includes(b.booking_status);
                         const canCancel = isPending || (Boolean(b.ac_unit_order) && b.booking_status === "Approved");
 
                         let remainingSeconds = 0;
@@ -626,8 +628,24 @@ export default function MyBookings({
                                     <div className="bg-gray-50/80 rounded-xl p-3 border border-gray-100">
                                         <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">Service Order Status</span>
                                         <span className="text-xs font-bold text-gray-800 mt-1 block">
-                                            {b.service_order_status || "Pending Quotation"}
+                                            {isOcular
+                                                ? isCompleted
+                                                    ? "Completed"
+                                                    : hasOcularResults
+                                                    ? "Results Ready"
+                                                    : b.service_order_status || "Pending Inspection"
+                                                : b.service_order_status || "Pending Quotation"}
                                         </span>
+                                        {isOcular && (b.checklist_approved_by_name || b.checklist_completed_by_name) && (
+                                            <div className="mt-1 space-y-0.5 text-[10px] text-gray-500">
+                                                {b.checklist_approved_by_name && (
+                                                    <div>Approved: <strong className="text-gray-700">{b.checklist_approved_by_name}</strong></div>
+                                                )}
+                                                {b.checklist_completed_by_name && (
+                                                    <div>Completed: <strong className="text-emerald-700">{b.checklist_completed_by_name}</strong></div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
 
@@ -668,16 +686,27 @@ export default function MyBookings({
                                                 {b.ac_unit_order.delivery_fee > 0 ? ` • Delivery Fee: ${formatCurrency(b.ac_unit_order.delivery_fee)}` : ""}
                                             </p>
                                         </div>
-                                        {b.ac_unit_order.manager_receipt_url && (
-                                            <a
-                                                href={b.ac_unit_order.manager_receipt_url}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shrink-0"
-                                            >
-                                                View Purchase Receipt
-                                            </a>
-                                        )}
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            {onNavigate && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onNavigate("my_orders")}
+                                                    className="px-3.5 py-1.5 rounded-xl bg-[#10213F] hover:bg-[#1E3A6E] text-white font-bold cursor-pointer"
+                                                >
+                                                    View in My Orders
+                                                </button>
+                                            )}
+                                            {b.ac_unit_order.manager_receipt_url && (
+                                                <a
+                                                    href={b.ac_unit_order.manager_receipt_url}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                                                >
+                                                    View Purchase Receipt
+                                                </a>
+                                            )}
+                                        </div>
                                     </div>
                                 )}
 

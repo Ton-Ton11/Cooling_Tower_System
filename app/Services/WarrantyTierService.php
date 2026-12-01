@@ -298,6 +298,7 @@ class WarrantyTierService
                 'overall_status' => 'None',
                 'overall_expiry_date' => null,
                 'overall_days_left' => null,
+                'overall_remaining_ymd_label' => null,
             ];
         }
 
@@ -334,6 +335,10 @@ class WarrantyTierService
                     'expiry_short' => $durationLabel,
                     'expiry_full' => null,
                     'days_left' => null,
+                    'remaining_years' => null,
+                    'remaining_months' => null,
+                    'remaining_days' => null,
+                    'remaining_ymd_label' => 'Upon install',
                     'remaining_label' => 'Upon install',
                     'status' => 'Pending',
                 ];
@@ -342,6 +347,7 @@ class WarrantyTierService
 
             $expiry = $this->computeExpiryDate($anchorDate, $value, $unit)->startOfDay();
             $daysLeft = (int) $refToday->diffInDays($expiry, false);
+            $ymdParts = $this->computeRemainingYmdParts($refToday, $expiry, $daysLeft);
 
             $expiringThreshold = ($unit === 'days' && $value <= 30)
                 ? min(2, max(1, (int) floor($value / 3)))
@@ -349,17 +355,17 @@ class WarrantyTierService
 
             if ($daysLeft < 0) {
                 $status = 'Expired';
-                $remainingLabel = 'Expired ' . $expiry->format('M Y');
+                $remainingLabel = 'Expired';
             } elseif ($daysLeft <= $expiringThreshold) {
                 $status = 'Expiring Soon';
                 $hasExpiringSoon = true;
                 $allExpired = false;
-                $remainingLabel = $daysLeft === 0 ? 'Today' : "{$daysLeft}d left";
+                $remainingLabel = $ymdParts['label'];
             } else {
                 $status = 'Active';
                 $hasActive = true;
                 $allExpired = false;
-                $remainingLabel = $this->formatRemainingLabel($refToday, $expiry, $daysLeft);
+                $remainingLabel = $ymdParts['label'];
             }
 
             $expiryShort = ($unit === 'days' && $value <= 45)
@@ -383,6 +389,10 @@ class WarrantyTierService
                 'expiry_short' => $expiryShort,
                 'expiry_full' => $expiry->format('M j, Y'),
                 'days_left' => $daysLeft,
+                'remaining_years' => $ymdParts['years'],
+                'remaining_months' => $ymdParts['months'],
+                'remaining_days' => $ymdParts['days'],
+                'remaining_ymd_label' => $ymdParts['label'],
                 'remaining_label' => $remainingLabel,
                 'status' => $status,
             ];
@@ -400,12 +410,17 @@ class WarrantyTierService
             $overallStatus = 'None';
         }
 
+        $overallRemainingYmd = ($furthestExpiry !== null && $furthestDaysLeft !== null)
+            ? $this->formatRemainingLabel($refToday, $furthestExpiry, $furthestDaysLeft)
+            : ($hasPending ? 'Upon install' : null);
+
         return [
             'tiers' => $evaluated,
             'has_warranty' => true,
             'overall_status' => $overallStatus,
             'overall_expiry_date' => $furthestExpiry?->toDateString(),
             'overall_days_left' => $furthestDaysLeft,
+            'overall_remaining_ymd_label' => $overallRemainingYmd,
         ];
     }
 
@@ -414,7 +429,10 @@ class WarrantyTierService
      */
     public function aggregateOverallStatus(array $unitStatuses): string
     {
-        $relevant = array_values(array_filter($unitStatuses, fn ($s) => $s && $s !== 'None'));
+        $relevant = array_values(array_filter(
+            $unitStatuses,
+            fn ($s) => $s && ! in_array($s, ['None', 'Not Applicable'], true)
+        ));
         if (empty($relevant)) {
             return 'None';
         }
@@ -444,23 +462,63 @@ class WarrantyTierService
         };
     }
 
-    protected function formatRemainingLabel(Carbon $today, Carbon $expiry, int $daysLeft): string
+    /**
+     * Compute exact calendar diff in Years, Months, and Days and a clean scannable label.
+     */
+    public function computeRemainingYmdParts(Carbon $today, Carbon $expiry, ?int $daysLeft = null): array
     {
-        if ($daysLeft <= 60) {
-            return "{$daysLeft}d left";
+        $refToday = $today->copy()->startOfDay();
+        $refExpiry = $expiry->copy()->startOfDay();
+        $resolvedDaysLeft = $daysLeft ?? (int) $refToday->diffInDays($refExpiry, false);
+
+        if ($resolvedDaysLeft < 0) {
+            return [
+                'years' => 0,
+                'months' => 0,
+                'days' => 0,
+                'label' => 'Expired',
+            ];
         }
 
-        $diff = $today->diff($expiry);
-        if ($diff->y >= 1) {
-            return $diff->m > 0
-                ? "{$diff->y}y {$diff->m}m left"
-                : ($diff->y === 1 ? '1 yr left' : "{$diff->y} yrs left");
+        if ($resolvedDaysLeft === 0) {
+            return [
+                'years' => 0,
+                'months' => 0,
+                'days' => 0,
+                'label' => 'Expires today',
+            ];
         }
 
-        if ($diff->m >= 1) {
-            return $diff->m === 1 ? '1 mo left' : "{$diff->m} mos left";
+        $diff = $refToday->diff($refExpiry);
+        $years = (int) $diff->y;
+        $months = (int) $diff->m;
+        $days = (int) $diff->d;
+
+        $parts = [];
+        if ($years > 0) {
+            $parts[] = $years === 1 ? '1 yr' : "{$years} yrs";
+        }
+        if ($months > 0) {
+            $parts[] = $months === 1 ? '1 mo' : "{$months} mos";
+        }
+        if ($days > 0) {
+            $parts[] = $days === 1 ? '1 day' : "{$days} days";
         }
 
-        return "{$daysLeft}d left";
+        if (empty($parts)) {
+            $parts[] = $resolvedDaysLeft === 1 ? '1 day' : "{$resolvedDaysLeft} days";
+        }
+
+        return [
+            'years' => $years,
+            'months' => $months,
+            'days' => $days,
+            'label' => implode(', ', $parts) . ' left',
+        ];
+    }
+
+    public function formatRemainingLabel(Carbon $today, Carbon $expiry, ?int $daysLeft = null): string
+    {
+        return $this->computeRemainingYmdParts($today, $expiry, $daysLeft)['label'];
     }
 }

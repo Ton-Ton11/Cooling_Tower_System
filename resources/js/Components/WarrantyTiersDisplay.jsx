@@ -31,12 +31,21 @@ const STATUS_STYLES = {
         border: "#E2E8F0",
         dot: "#94A3B8",
     },
+    "Not Applicable": {
+        bg: "#F1F5F9",
+        text: "#64748B",
+        border: "#E2E8F0",
+        dot: "#94A3B8",
+    },
 };
 
 export function WarrantyStatusPill({ status = "None", size = "sm" }) {
     const normalized = STATUS_STYLES[status] ? status : "None";
     const style = STATUS_STYLES[normalized];
-    const label = normalized === "None" ? "No Warranty" : normalized;
+    const label =
+        normalized === "None" || normalized === "Not Applicable"
+            ? "No Warranty / N/A"
+            : normalized;
 
     return (
         <span
@@ -92,7 +101,7 @@ export default function WarrantyTiersDisplay({
         : [];
 
     if (list.length === 0) {
-        return <WarrantyStatusPill status="None" size={compact ? "xs" : "sm"} />;
+        return <WarrantyStatusPill status="Not Applicable" size={compact ? "xs" : "sm"} />;
     }
 
     if (compact) {
@@ -136,6 +145,8 @@ export default function WarrantyTiersDisplay({
                 const status = tier.status || "Pending";
                 const expiryText =
                     tier.expiry_short || formatDurationCompact(tier);
+                const remText =
+                    tier.remaining_ymd_label || tier.remaining_label || "";
                 const noteText =
                     typeof tier.notes === "string" ? tier.notes.trim() : "";
 
@@ -215,10 +226,10 @@ export default function WarrantyTiersDisplay({
                                 }}
                             >
                                 {expiryText}
-                                {tier.remaining_label &&
+                                {remText &&
                                 status !== "Expired" &&
                                 status !== "Pending"
-                                    ? ` · ${tier.remaining_label}`
+                                    ? ` · ${remText}`
                                     : ""}
                             </span>
                             <WarrantyStatusPill status={status} size="xs" />

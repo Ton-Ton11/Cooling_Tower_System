@@ -1071,19 +1071,31 @@ export default function MyCustomers({
 
                                                             {/* Conditional Multi-Tier Warranty */}
                                                             <div>
-                                                                <div className="flex items-center gap-1.5 mb-1.5">
-                                                                    <ShieldCheck
-                                                                        size={13}
-                                                                        className="text-[#2563EB]"
-                                                                    />
-                                                                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                                                                        Warranty
-                                                                    </span>
+                                                                <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <ShieldCheck
+                                                                            size={13}
+                                                                            className="text-[#2563EB]"
+                                                                        />
+                                                                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                                                            Warranty
+                                                                        </span>
+                                                                    </div>
+                                                                    {u.has_warranty !== false &&
+                                                                        u.remaining_ymd_label &&
+                                                                        !["None", "Not Applicable", "Expired"].includes(
+                                                                            u.warranty_overall_status
+                                                                        ) && (
+                                                                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                                                                {u.remaining_ymd_label}
+                                                                            </span>
+                                                                        )}
                                                                 </div>
                                                                 <WarrantyTiersDisplay
                                                                     tiers={
-                                                                        u.warranty_tiers ||
-                                                                        []
+                                                                        u.has_warranty === false
+                                                                            ? []
+                                                                            : u.warranty_tiers || []
                                                                     }
                                                                 />
                                                             </div>

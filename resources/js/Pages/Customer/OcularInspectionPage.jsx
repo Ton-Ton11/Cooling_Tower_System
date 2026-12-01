@@ -3,6 +3,7 @@ import {
     CUSTOMER_ENDPOINTS,
     extractErrorMessage,
     formatCurrency,
+    formatDateTime,
     formatStorageUrl,
 } from "../../utils/superAdmin";
 import {
@@ -11,12 +12,6 @@ import {
     saveOcularWorkspaceState,
 } from "../../utils/userActivityHistory";
 import GcashPaymentCard from "../../Components/GcashPaymentCard";
-
-const FULFILLMENT_LABELS = {
-    pickup: "Store Pick Up",
-    delivery: "Delivery to Customer's Place",
-    delivery_installation: "Delivery & Installation",
-};
 
 export default function OcularInspectionPage({
     mode = "results", // "results" | "payment"
@@ -28,7 +23,6 @@ export default function OcularInspectionPage({
     onNavigate,
     onBookingSync,
     onSelectUnitForPayment,
-    onScheduleOrderInstallation,
     onDataChanged,
 }) {
     const userId = currentUser?.id || currentUser?.user_id || null;
@@ -54,27 +48,15 @@ export default function OcularInspectionPage({
     });
     const [loadingBooking, setLoadingBooking] = useState(() => !booking);
 
-    const [selectedRec, setSelectedRec] = useState(() => {
-        if (initialSelectedRec) return initialSelectedRec;
-        return null;
-    });
+    const [selectedRec, setSelectedRec] = useState(() => initialSelectedRec || null);
     const [quantity, setQuantity] = useState(() =>
         Math.max(1, Number(navMeta?.quantity ?? savedWorkspace?.quantity ?? 1) || 1)
     );
     const [paymentMethod, setPaymentMethod] = useState(
-        () => {
-            const m = navMeta?.paymentMethod || savedWorkspace?.paymentMethod || "Cash";
-            return m === "Bank Transfer" ? "GCash" : m;
-        }
+        () => navMeta?.paymentMethod || savedWorkspace?.paymentMethod || "GCash"
     );
-    const [paymentOption, setPaymentOption] = useState("half"); // "half" (50%), "full" (100%), "custom"
+    const [paymentOption, setPaymentOption] = useState("half"); // "half" | "full" | "custom"
     const [customDownPayment, setCustomDownPayment] = useState("");
-    const [fulfillmentType, setFulfillmentType] = useState(
-        () =>
-            navMeta?.fulfillmentType ||
-            savedWorkspace?.fulfillmentType ||
-            "delivery_installation"
-    );
     const [referenceNumber, setReferenceNumber] = useState("");
     const [senderName, setSenderName] = useState("");
     const [receiptFile, setReceiptFile] = useState(null);
@@ -127,7 +109,6 @@ export default function OcularInspectionPage({
         [addToast, onBookingSync]
     );
 
-    // Sync when initialBooking or navMeta changes
     useEffect(() => {
         if (
             initialBooking &&
@@ -143,7 +124,6 @@ export default function OcularInspectionPage({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [initialBooking?.booking_id, navMeta?.bookingId]);
 
-    // Sync selected recommendation from props, navMeta, or saved workspace
     useEffect(() => {
         if (initialSelectedRec) {
             setSelectedRec(initialSelectedRec);
@@ -176,7 +156,6 @@ export default function OcularInspectionPage({
         }
     }, [booking, initialSelectedRec, mode, navMeta?.recommendationId, savedWorkspace, selectedRec]);
 
-    // Restore saved form options when returning via History navMeta
     useEffect(() => {
         if (!navMeta) return;
         if (navMeta.quantity) {
@@ -184,9 +163,6 @@ export default function OcularInspectionPage({
         }
         if (navMeta.paymentMethod) {
             setPaymentMethod(navMeta.paymentMethod);
-        }
-        if (navMeta.fulfillmentType) {
-            setFulfillmentType(navMeta.fulfillmentType);
         }
     }, [navMeta]);
 
@@ -206,7 +182,6 @@ export default function OcularInspectionPage({
         [booking]
     );
 
-    // Record customer actions in History and persist workspace state
     useEffect(() => {
         if (!booking?.booking_id) return;
 
@@ -221,7 +196,7 @@ export default function OcularInspectionPage({
                 pageId: "ocular_results",
                 dedupeKey: `ocular_results_b${booking.booking_id}`,
                 title: `Inspection Results & Recommended AC Units (#${booking.booking_id})`,
-                description: `Booking #${booking.booking_id} • ${rooms.length} room(s) inspected • ${recommendations.length} recommended AC unit(s)`,
+                description: `Booking #${booking.booking_id} • ${rooms.length} room(s) • ${recommendations.length} unit(s)`,
                 icon: "ocular_results",
                 meta,
             });
@@ -231,26 +206,22 @@ export default function OcularInspectionPage({
                 recommendationId: selectedRec.recommendation_id,
                 quantity,
                 paymentMethod,
-                fulfillmentType,
                 step: "payment",
             };
             saveOcularWorkspaceState(userId, meta);
-            const fulfillmentLabel =
-                FULFILLMENT_LABELS[fulfillmentType] || fulfillmentType;
             recordUserActivity(userId, {
                 pageId: "ocular_payment",
                 dedupeKey: `ocular_payment_b${booking.booking_id}`,
-                title: `AC Unit Down Payment & Fulfillment (#${booking.booking_id})`,
+                title: `AC Unit Down Payment (#${booking.booking_id})`,
                 description: `${selectedRec.brand_recommendation}${
                     selectedRec.model ? ` ${selectedRec.model}` : ""
-                } (${selectedRec.recommended_capacity} HP) • Qty ${quantity} • ${paymentMethod} • ${fulfillmentLabel}`,
+                } (${selectedRec.recommended_capacity} HP) • Qty ${quantity} • ${paymentMethod}`,
                 icon: "ocular_payment",
                 meta,
             });
         }
     }, [
         booking?.booking_id,
-        fulfillmentType,
         mode,
         paymentMethod,
         quantity,
@@ -291,7 +262,6 @@ export default function OcularInspectionPage({
             recommendationId: rec.recommendation_id,
             quantity: 1,
             paymentMethod,
-            fulfillmentType,
             step: "payment",
         };
         saveOcularWorkspaceState(userId, meta);
@@ -322,12 +292,12 @@ export default function OcularInspectionPage({
                 recommendationId: selectedRec.recommendation_id,
                 quantity,
                 paymentMethod,
-                fulfillmentType,
                 step: "payment",
             });
         }
     };
 
+    // Step 2: Submit Down Payment Only (no fulfillment choice yet)
     const handleSubmitOrder = async (e) => {
         e.preventDefault();
         setValidationError("");
@@ -340,10 +310,10 @@ export default function OcularInspectionPage({
         }
 
         if (
-            paymentMethod === "GCash" &&
-            referenceNumber.trim().length < 5
+            ["GCash", "Bank Transfer"].includes(paymentMethod) &&
+            referenceNumber.trim().length < 4
         ) {
-            const msg = "Please enter a valid GCash reference number (at least 5 characters).";
+            const msg = `Enter a valid ${paymentMethod} reference number (min 4 characters).`;
             setValidationError(msg);
             if (addToast) addToast(msg, "error");
             return;
@@ -361,7 +331,6 @@ export default function OcularInspectionPage({
             fd.append("down_payment_amount", String(downPayment));
             fd.append("quantity", Math.max(1, Number(quantity) || 1));
             fd.append("payment_method", paymentMethod);
-            fd.append("fulfillment_type", fulfillmentType);
             if (referenceNumber.trim()) {
                 fd.append("reference_number", referenceNumber.trim());
             }
@@ -380,11 +349,13 @@ export default function OcularInspectionPage({
 
             if (addToast) {
                 addToast(
-                    data.message || "AC unit order placed successfully!",
+                    data.message || "Down payment submitted for review.",
                     "success"
                 );
             }
-            const createdOrder = data?.order || data?.data;
+
+            setReferenceNumber("");
+            setReceiptFile(null);
 
             if (onDataChanged) {
                 onDataChanged();
@@ -396,10 +367,10 @@ export default function OcularInspectionPage({
             recordUserActivity(userId, {
                 pageId: "ocular_results",
                 dedupeKey: `ocular_results_b${activeBookingId}`,
-                title: `AC Unit Order Confirmed (#${activeBookingId})`,
-                description: `Ordered ${selectedRec.brand_recommendation}${
+                title: `Down Payment Submitted (#${activeBookingId})`,
+                description: `${selectedRec.brand_recommendation}${
                     selectedRec.model ? ` ${selectedRec.model}` : ""
-                } (${selectedRec.recommended_capacity} HP) • ₱${downPayment.toLocaleString()} down payment (${paymentMethod})`,
+                } (${selectedRec.recommended_capacity} HP) • ₱${downPayment.toLocaleString()} (${paymentMethod})`,
                 icon: "ocular_results",
                 meta: {
                     bookingId: activeBookingId,
@@ -408,30 +379,13 @@ export default function OcularInspectionPage({
                 },
             });
 
-            if (
-                fulfillmentType === "delivery_installation" &&
-                onScheduleOrderInstallation &&
-                createdOrder
-            ) {
-                onScheduleOrderInstallation({
-                    ...createdOrder,
-                    ocular_booking_id: activeBookingId,
-                    brand: selectedRec.brand_recommendation,
-                    model: selectedRec.model || "",
-                    horsepower: selectedRec.recommended_capacity,
-                    ac_type: selectedRec.recommended_ac_type,
-                    motor_type: selectedRec.motor_type_recommendation,
-                });
-            } else if (onNavigate) {
-                onNavigate("ocular_results", {
-                    bookingId: activeBookingId,
-                    step: "results",
-                });
+            if (onNavigate) {
+                onNavigate("my_orders");
             }
         } catch (error) {
             const msg = extractErrorMessage(
                 error,
-                "Unable to process AC unit purchase."
+                "Unable to submit down payment."
             );
             setValidationError(msg);
             if (addToast) addToast(msg, "error");
@@ -479,7 +433,7 @@ export default function OcularInspectionPage({
                         No Ocular Inspection Selected
                     </h1>
                     <p className="text-xs text-gray-500 max-w-md mx-auto">
-                        Select an Ocular Inspection booking from My Bookings to view your room assessment and recommended AC units.
+                        Select an Ocular Inspection booking from My Bookings to view room assessments and recommended AC units.
                     </p>
                     <button
                         type="button"
@@ -534,7 +488,7 @@ export default function OcularInspectionPage({
                                 : "bg-white text-gray-600 border-gray-200 hover:border-blue-300"
                         }`}
                     >
-                        1. Inspection Results & Units
+                        1. Results & Fulfillment
                     </button>
                     <span className="text-gray-400 font-bold" aria-hidden="true">
                         &rsaquo;
@@ -552,7 +506,7 @@ export default function OcularInspectionPage({
                                 : "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed"
                         }`}
                     >
-                        2. Down Payment & Fulfillment
+                        2. Down Payment
                     </button>
                 </nav>
             </div>
@@ -564,69 +518,34 @@ export default function OcularInspectionPage({
                 </span>
                 <h1 className="text-xl sm:text-2xl font-bold mt-0.5 text-white">
                     {mode === "results"
-                        ? "Inspection Results & Recommended AC Units"
-                        : "AC Unit Down Payment & Fulfillment"}
+                        ? "Inspection Results & AC Unit Orders"
+                        : "AC Unit Down Payment"}
                 </h1>
             </div>
 
             {mode === "results" ? (
                 <div className="space-y-6">
-                    {/* Purchased / Reserved Unit Orders */}
+                    {/* Compact Redirect Notice to My Orders */}
                     {existingOrders.length > 0 && (
-                        <section className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 space-y-3 shadow-xs">
-                            <h2 className="text-xs font-extrabold uppercase tracking-wider text-emerald-900">
-                                Purchased / Reserved Unit Orders ({existingOrders.length})
-                            </h2>
-                            <div className="space-y-2.5">
-                                {existingOrders.map((ord) => (
-                                    <div
-                                        key={ord.order_id}
-                                        className="bg-white rounded-xl p-3.5 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                                    >
-                                        <div>
-                                            <span className="font-extrabold text-gray-900">
-                                                Order #{ord.order_id}: {ord.brand}{" "}
-                                                {ord.model || ""} ({ord.horsepower} HP)
-                                            </span>
-                                            <p className="text-gray-600 text-[11px] mt-0.5">
-                                                Status: <strong>{ord.order_status}</strong> • Down Payment: ₱
-                                                {Number(ord.down_payment_amount).toLocaleString()} • Balance: ₱
-                                                {Number(ord.remaining_unit_balance).toLocaleString()}
-                                            </p>
-                                        </div>
-                                        <div className="flex items-center gap-2 shrink-0">
-                                            {ord.fulfillment_type === "delivery_installation" &&
-                                                !ord.installation_booking_id && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            if (onScheduleOrderInstallation) {
-                                                                onScheduleOrderInstallation({
-                                                                    ...ord,
-                                                                    ocular_booking_id: booking.booking_id,
-                                                                });
-                                                            }
-                                                        }}
-                                                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition"
-                                                    >
-                                                        Schedule Installation
-                                                    </button>
-                                                )}
-                                            {ord.manager_receipt_url && (
-                                                <a
-                                                    href={ord.manager_receipt_url}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
-                                                >
-                                                    View Receipt
-                                                </a>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))}
+                        <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                            <div className="space-y-0.5">
+                                <p className="font-extrabold text-blue-950 m-0">
+                                    {existingOrders.length} AC Unit {existingOrders.length === 1 ? "Order" : "Orders"} Linked
+                                </p>
+                                <p className="text-blue-800 m-0">
+                                    Track down payment review, fulfillment selection, and installation schedule in <strong>My Orders</strong>.
+                                </p>
                             </div>
-                        </section>
+                            {onNavigate && (
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate("my_orders")}
+                                    className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-xs shrink-0 cursor-pointer"
+                                >
+                                    Go to My Orders →
+                                </button>
+                            )}
+                        </div>
                     )}
 
                     {/* Section 1: Inspected Room Dimensions & Thermal Load */}
@@ -721,7 +640,7 @@ export default function OcularInspectionPage({
                     {/* Section 2: Recommended AC Specifications & Brands */}
                     <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-gray-100 space-y-4">
                         <h2 className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
-                            Recommended AC Specifications & Brands ({recommendations.length})
+                            Recommended AC Units ({recommendations.length})
                         </h2>
                         {recommendations.length === 0 ? (
                             <p className="text-xs text-gray-500 bg-gray-50 p-4 rounded-xl border border-gray-100">
@@ -845,7 +764,7 @@ export default function OcularInspectionPage({
                                                         ? "Already Sold"
                                                         : isOrderBase
                                                         ? "Select Order-Base Unit"
-                                                        : "Select Unit to Buy"}
+                                                        : "Select Unit & Pay Down Payment"}
                                                 </button>
                                             </div>
                                         </div>
@@ -861,7 +780,7 @@ export default function OcularInspectionPage({
                         No AC Unit Selected Yet
                     </h2>
                     <p className="text-xs text-gray-500">
-                        Please select a recommended AC unit from your inspection results to proceed with down payment and fulfillment.
+                        Select a recommended AC unit from your inspection results to submit your down payment.
                     </p>
                     <button
                         type="button"
@@ -902,7 +821,7 @@ export default function OcularInspectionPage({
                                 )}
                                 <div>
                                     <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
-                                        Selected AC Unit
+                                        Selected Unit
                                     </span>
                                     <h2 className="text-sm font-extrabold text-gray-900">
                                         {selectedRec.brand_recommendation}{" "}
@@ -911,7 +830,7 @@ export default function OcularInspectionPage({
                                     </h2>
                                     <p className="text-[11px] text-gray-600">
                                         {selectedRec.recommended_ac_type} •{" "}
-                                        {selectedRec.motor_type_recommendation} • Unit Price:{" "}
+                                        {selectedRec.motor_type_recommendation} • Price:{" "}
                                         <strong>{formatCurrency(unitPrice)}</strong>
                                     </p>
                                 </div>
@@ -942,50 +861,37 @@ export default function OcularInspectionPage({
                             </div>
                         </div>
 
-                        {/* Order-Base Unit Notification Banner */}
                         {isOrderBaseSelected && (
-                            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 flex items-start gap-3.5 shadow-2xs">
-                                <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-800 shrink-0 font-bold text-lg">
-                                    📦
+                            <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+                                <div>
+                                    <span className="font-extrabold text-amber-950 text-xs block">
+                                        Order-Base Unit (50% Min Down Payment)
+                                    </span>
+                                    <span className="text-[11px] text-amber-800">
+                                        Estimated Arrival: <strong>{estimatedArrivalText}</strong>
+                                    </span>
                                 </div>
-                                <div className="text-xs space-y-1">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                        <h4 className="font-extrabold text-amber-950 text-sm">
-                                            Order-Base Unit • Down Payment & Arrival Notice
-                                        </h4>
-                                        <span className="px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 font-extrabold text-[10px]">
-                                            Order On Demand
-                                        </span>
-                                    </div>
-                                    <p className="text-amber-900 text-xs leading-relaxed">
-                                        This unit is ordered from our supplier upon paying at least a <strong>50% down payment</strong> (or full payment).
-                                    </p>
-                                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-950 font-semibold text-xs mt-1 border border-amber-200">
-                                        <span>📅 Estimated Arrival Date:</span>
-                                        <strong className="font-extrabold underline">{estimatedArrivalText}</strong>
-                                    </div>
-                                    <p className="text-[11px] text-amber-800">
-                                        You will also receive an arrival notice in your dashboard notification center once your unit arrives.
-                                    </p>
-                                </div>
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-200/80 text-amber-900 font-extrabold text-[10px]">
+                                    Order On Demand
+                                </span>
                             </div>
                         )}
 
-                        {/* 1. Down Payment Requirement & Amount Selection (50% or higher / Full Payment) */}
+                        {/* 1. Down Payment Amount */}
                         <fieldset className="space-y-2.5 border-0 p-0 m-0">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1">
                                 <legend className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">
-                                    Down Payment Option (50% Minimum Requirement)
+                                    Down Payment Amount (50% Minimum)
                                 </legend>
                                 <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200 self-start sm:self-auto">
-                                    Minimum 50%: {formatCurrency(minDownPayment)}
+                                    Min 50%: {formatCurrency(minDownPayment)}
                                 </span>
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                 <label
                                     className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
                                         paymentOption === "half"
-                                            ? "border-blue-600 bg-blue-50/70 text-blue-900 shadow-2xs"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
                                             : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
                                     }`}
                                 >
@@ -1004,16 +910,13 @@ export default function OcularInspectionPage({
                                         <span className="text-xs font-bold text-emerald-700 block mt-0.5">
                                             {formatCurrency(minDownPayment)}
                                         </span>
-                                        <span className="text-[10px] text-gray-500 font-normal block mt-0.5">
-                                            Standard minimum down payment
-                                        </span>
                                     </div>
                                 </label>
 
                                 <label
                                     className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
                                         paymentOption === "full"
-                                            ? "border-blue-600 bg-blue-50/70 text-blue-900 shadow-2xs"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
                                             : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
                                     }`}
                                 >
@@ -1032,16 +935,13 @@ export default function OcularInspectionPage({
                                         <span className="text-xs font-bold text-blue-700 block mt-0.5">
                                             {formatCurrency(totalUnitPrice)}
                                         </span>
-                                        <span className="text-[10px] text-gray-500 font-normal block mt-0.5">
-                                            No remaining balance on turnover
-                                        </span>
                                     </div>
                                 </label>
 
                                 <label
                                     className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
                                         paymentOption === "custom"
-                                            ? "border-blue-600 bg-blue-50/70 text-blue-900 shadow-2xs"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
                                             : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
                                     }`}
                                 >
@@ -1056,9 +956,6 @@ export default function OcularInspectionPage({
                                     <div className="w-full">
                                         <span className="block text-xs font-extrabold">
                                             Custom (≥ 50%)
-                                        </span>
-                                        <span className="text-[10px] text-gray-500 font-normal block mt-0.5">
-                                            Min: {formatCurrency(minDownPayment)}
                                         </span>
                                         {paymentOption === "custom" && (
                                             <div className="mt-2 flex items-center gap-1">
@@ -1081,13 +978,13 @@ export default function OcularInspectionPage({
                             </div>
                         </fieldset>
 
-                        {/* 2. Payment Method Selection */}
+                        {/* 2. Payment Method */}
                         <fieldset className="space-y-2.5 border-0 p-0 m-0">
                             <legend className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px] mb-2">
                                 Payment Method
                             </legend>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                {["Cash", "GCash"].map((method) => {
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                {["GCash", "Bank Transfer", "Cash"].map((method) => {
                                     const checked = paymentMethod === method;
                                     return (
                                         <label
@@ -1114,9 +1011,7 @@ export default function OcularInspectionPage({
                                                     {method}
                                                 </span>
                                                 <span className="text-[10px] text-gray-500 font-normal">
-                                                    {method === "Cash"
-                                                        ? `Pay ${formatCurrency(downPayment)} down payment`
-                                                        : `Transfer ${formatCurrency(downPayment)} via ${method}`}
+                                                    {formatCurrency(downPayment)}
                                                 </span>
                                             </div>
                                         </label>
@@ -1125,118 +1020,56 @@ export default function OcularInspectionPage({
                             </div>
                         </fieldset>
 
-                        {/* 3. Fulfillment Option */}
-                        <fieldset className="space-y-2.5 border-0 p-0 m-0">
-                            <legend className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px] mb-2">
-                                {paymentMethod === "Cash"
-                                    ? "How would you like to receive your AC unit?"
-                                    : "Unit Fulfillment Option"}
-                            </legend>
-                            <div className="grid grid-cols-1 gap-2.5">
-                                {[
-                                    {
-                                        id: "pickup",
-                                        title: "Store Pick Up",
-                                        desc: `Pay ${formatCurrency(downPayment)} down payment now, then pay remaining balance (${formatCurrency(remainingBalance)}) upon store pick up.`,
-                                    },
-                                    {
-                                        id: "delivery",
-                                        title: "Delivery to Customer's Place",
-                                        desc: `Pay ${formatCurrency(downPayment)} down payment now, then pay remaining balance (${formatCurrency(remainingBalance)}) + delivery fee after delivery.`,
-                                    },
-                                    {
-                                        id: "delivery_installation",
-                                        title: "Delivery & Installation",
-                                        desc: `Pay ${formatCurrency(downPayment)} down payment now, then proceed directly to select your preferred Installation schedule.`,
-                                    },
-                                ].map((opt) => {
-                                    const checked = fulfillmentType === opt.id;
-                                    return (
-                                        <label
-                                            key={opt.id}
-                                            className={`flex items-start gap-3 p-3.5 rounded-xl border-2 cursor-pointer transition ${
-                                                checked
-                                                    ? "border-blue-600 bg-blue-50/50"
-                                                    : "border-gray-200 hover:border-gray-300 bg-white"
-                                            }`}
-                                        >
-                                            <input
-                                                type="radio"
-                                                name="fulfillment_type"
-                                                value={opt.id}
-                                                checked={checked}
-                                                onChange={() => setFulfillmentType(opt.id)}
-                                                className="mt-0.5 text-blue-600"
-                                            />
-                                            <div>
-                                                <span className="font-extrabold text-gray-900 block">
-                                                    {opt.title}
-                                                </span>
-                                                <span className="text-[11px] text-gray-600">
-                                                    {opt.desc}
-                                                </span>
-                                            </div>
-                                        </label>
-                                    );
-                                })}
-                            </div>
-                        </fieldset>
-
-                        {/* GCash Reference Details */}
-                        {paymentMethod === "GCash" && (
+                        {/* Digital Transfer Reference & Receipt Upload */}
+                        {["GCash", "Bank Transfer"].includes(paymentMethod) ? (
                             <div className="bg-gray-50 rounded-2xl p-4 border border-gray-200 space-y-3.5">
-                                <GcashPaymentCard
-                                    variant="light"
-                                    badge={`Down Payment: ${formatCurrency(downPayment)}`}
-                                />
+                                {paymentMethod === "GCash" && (
+                                    <GcashPaymentCard
+                                        variant="light"
+                                        badge={`Down Payment: ${formatCurrency(downPayment)}`}
+                                    />
+                                )}
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                                     <div>
                                         <label
                                             htmlFor={refInputId}
-                                            className="block font-bold text-gray-700 mb-0.5"
+                                            className="block font-bold text-gray-700 mb-1"
                                         >
-                                            Reference Number{" "}
-                                            <span className="text-red-500">*</span>
+                                            Reference Number <span className="text-red-500">*</span>
                                         </label>
-                                        <span
-                                            id={refHintId}
-                                            className="block text-[11px] text-gray-500 mb-1"
-                                        >
-                                            Enter the transaction reference number from your receipt.
-                                        </span>
                                         <input
                                             id={refInputId}
                                             type="text"
                                             required
-                                            maxLength={40}
+                                            maxLength={60}
                                             aria-describedby={refHintId}
                                             value={referenceNumber}
                                             onChange={(e) => {
                                                 setReferenceNumber(e.target.value);
                                                 if (validationError) setValidationError("");
                                             }}
-                                            placeholder="e.g. 100234567890"
+                                            placeholder="Transaction reference no."
                                             className="w-full px-3.5 py-2 bg-white border border-gray-300 rounded-xl font-mono"
                                         />
+                                        <span id={refHintId} className="sr-only">
+                                            Enter your payment reference number.
+                                        </span>
                                     </div>
                                     <div>
                                         <label
                                             htmlFor={senderInputId}
-                                            className="block font-bold text-gray-700 mb-0.5"
+                                            className="block font-bold text-gray-700 mb-1"
                                         >
                                             Sender Name
                                         </label>
-                                        <span className="block text-[11px] text-gray-500 mb-1">
-                                            Account holder name used for transfer.
-                                        </span>
                                         <input
                                             id={senderInputId}
                                             type="text"
                                             autoComplete="name"
                                             value={senderName}
                                             onChange={(e) => setSenderName(e.target.value)}
-                                            placeholder="e.g. Juan Dela Cruz"
+                                            placeholder="Account holder name"
                                             className="w-full px-3.5 py-2 bg-white border border-gray-300 rounded-xl"
                                         />
                                     </div>
@@ -1247,7 +1080,7 @@ export default function OcularInspectionPage({
                                         htmlFor={receiptInputId}
                                         className="block font-bold text-gray-700 mb-1"
                                     >
-                                        Upload Payment Receipt (Optional)
+                                        Payment Receipt Image
                                     </label>
                                     <input
                                         id={receiptInputId}
@@ -1260,35 +1093,49 @@ export default function OcularInspectionPage({
                                     />
                                 </div>
                             </div>
+                        ) : (
+                            <div className="bg-gray-50 rounded-2xl p-4 border border-gray-200 space-y-2">
+                                <label
+                                    htmlFor={receiptInputId}
+                                    className="block font-bold text-gray-700"
+                                >
+                                    Payment Receipt Image (Optional)
+                                </label>
+                                <input
+                                    id={receiptInputId}
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) =>
+                                        setReceiptFile(e.target.files?.[0] || null)
+                                    }
+                                    className="w-full text-xs text-gray-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-semibold bg-white border border-gray-300 rounded-xl p-1.5"
+                                />
+                            </div>
                         )}
+
+                        {/* Concise Step Notice */}
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-[11px] text-slate-600">
+                            Fulfillment choice (Pick Up, Deliver, or Deliver &amp; Install) unlocks once Admin Assistant approves your down payment.
+                        </div>
 
                         {/* Payment Breakdown Summary */}
                         <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 space-y-2">
                             <div className="flex items-center justify-between text-slate-300">
                                 <span>
-                                    Total AC Unit Price ({quantity} unit
-                                    {quantity > 1 ? "s" : ""})
+                                    Total Unit Price ({quantity} unit{quantity > 1 ? "s" : ""})
                                 </span>
                                 <span className="font-bold text-white">
                                     {formatCurrency(totalUnitPrice)}
                                 </span>
                             </div>
                             <div className="flex items-center justify-between text-emerald-300">
-                                <span>Required Down Payment Now</span>
+                                <span>Down Payment Now</span>
                                 <span className="text-base font-extrabold">
                                     {formatCurrency(downPayment)}
                                 </span>
                             </div>
                             <div className="pt-2 border-t border-white/15 flex items-center justify-between text-slate-200">
-                                <span>
-                                    Remaining Unit Balance
-                                    {fulfillmentType === "delivery"
-                                        ? " (+ Delivery Fee upon delivery)"
-                                        : ""}
-                                    {fulfillmentType === "delivery_installation"
-                                        ? " (+ Delivery & Installation Fee after service)"
-                                        : ""}
-                                </span>
+                                <span>Remaining Unit Balance</span>
                                 <span className="font-extrabold">
                                     {formatCurrency(remainingBalance)}
                                 </span>
@@ -1310,10 +1157,8 @@ export default function OcularInspectionPage({
                                 className="px-6 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold disabled:opacity-50 transition-colors cursor-pointer"
                             >
                                 {submitting
-                                    ? "Processing..."
-                                    : fulfillmentType === "delivery_installation"
-                                    ? `Confirm ${formatCurrency(downPayment)} ${paymentOption === "full" ? "Full Payment" : "Down Payment"} & Schedule Installation`
-                                    : `Confirm ${formatCurrency(downPayment)} ${paymentOption === "full" ? "Full Payment" : "Down Payment"}`}
+                                    ? "Submitting..."
+                                    : `Submit ${formatCurrency(downPayment)} ${paymentOption === "full" ? "Full Payment" : "Down Payment"}`}
                             </button>
                         </div>
                     </form>
@@ -1322,4 +1167,3 @@ export default function OcularInspectionPage({
         </div>
     );
 }
-

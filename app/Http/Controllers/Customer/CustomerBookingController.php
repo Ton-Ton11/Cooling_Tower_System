@@ -17,6 +17,7 @@ use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -424,7 +425,21 @@ class CustomerBookingController extends Controller
             ? $receiptService->getFormattedReceiptsBySource(\App\Models\Receipt::SOURCE_AC_UNIT_ORDER, $acOrderIds, 'customer')
             : [];
 
-        $customerOrders = $rawCustomerOrders->map(function ($o) use ($receiptsByAcOrderId, $receiptsByBookingId) {
+        $installBookingIds = $rawCustomerOrders
+            ->pluck('installation_booking_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+        $installBookingsMap = ! empty($installBookingIds)
+            ? Booking::with(['leadTechnician', 'assistantTechnician', 'technician'])
+                ->whereIn('booking_id', $installBookingIds)
+                ->get()
+                ->keyBy('booking_id')
+            : collect();
+
+        $customerOrders = $rawCustomerOrders->map(function ($o) use ($receiptsByAcOrderId, $receiptsByBookingId, $installBookingsMap) {
             $isOrderBase = ($o->unit_inventory_status === 'Order Base')
                 || str_contains(strtolower($o->notes ?? ''), 'order-base')
                 || str_contains(strtolower($o->notes ?? ''), 'estimated arrival');
@@ -442,10 +457,24 @@ class CustomerBookingController extends Controller
                 ->values()
                 ->all();
 
+            $instBooking = $o->installation_booking_id
+                ? $installBookingsMap->get((int) $o->installation_booking_id)
+                : null;
+            $instLeadUser = $instBooking ? ($instBooking->leadTechnician ?: $instBooking->technician) : null;
+            $instAsstUser = $instBooking?->assistantTechnician;
+
             return [
                 'order_id' => (int) $o->order_id,
                 'ocular_booking_id' => $o->ocular_booking_id ? (int) $o->ocular_booking_id : null,
                 'installation_booking_id' => $o->installation_booking_id ? (int) $o->installation_booking_id : null,
+                'installation_scheduled_date' => $instBooking?->scheduled_date?->toISOString(),
+                'installation_booking_status' => $instBooking?->booking_status,
+                'installation_lead_technician_name' => $instLeadUser
+                    ? trim("{$instLeadUser->given_name} {$instLeadUser->middle_name} {$instLeadUser->last_name}")
+                    : null,
+                'installation_assistant_technician_name' => $instAsstUser
+                    ? trim("{$instAsstUser->given_name} {$instAsstUser->middle_name} {$instAsstUser->last_name}")
+                    : null,
                 'recommendation_id' => $o->recommendation_id ? (int) $o->recommendation_id : null,
                 'ac_unit_id' => (int) $o->ac_unit_id,
                 'quantity' => (int) ($o->quantity ?? 1),
@@ -457,10 +486,15 @@ class CustomerBookingController extends Controller
                 'installation_fee' => (float) ($o->installation_fee ?? 0),
                 'payment_method' => $o->payment_method,
                 'fulfillment_type' => $o->fulfillment_type,
+                'warranty_waiver_acknowledged' => (bool) ($o->warranty_waiver_acknowledged ?? false),
+                'warranty_waiver_acknowledged_at' => $o->warranty_waiver_acknowledged_at ?? null,
                 'reference_number' => $o->reference_number,
                 'sender_name' => $o->sender_name ?? null,
                 'sender_number' => $o->sender_number ?? null,
                 'down_payment_receipt_url' => $o->down_payment_receipt_path ? asset('storage/' . $o->down_payment_receipt_path) : null,
+                'down_payment_status' => $o->down_payment_status ?? 'Pending Review',
+                'down_payment_reviewed_at' => $o->down_payment_reviewed_at ?? null,
+                'down_payment_review_notes' => $o->down_payment_review_notes ?? null,
                 'manager_receipt_url' => $o->manager_receipt_path ? asset('storage/' . $o->manager_receipt_path) : null,
                 'delivery_address' => $o->delivery_address,
                 'contact_number' => $o->contact_number,
@@ -488,11 +522,54 @@ class CustomerBookingController extends Controller
         $ordersById = $customerOrders->keyBy('order_id');
         $maintenanceRemindersByBooking = app(\App\Services\ForecastingService::class)->getBookingMaintenanceRemindersMap($bookingModels);
 
-        $bookings = $bookingModels->map(function ($b) use ($serviceReports, $ocularRoomsByBooking, $ocularRecsByBooking, $ordersByOcularBooking, $ordersByInstallBooking, $ordersById, $maintenanceRemindersByBooking, $receiptsByBookingId) {
+        $latestChecklistsByBooking = collect();
+        if (! empty($bookingIds) && Schema::hasTable('tool_checklists')) {
+            $latestChecklistsByBooking = DB::table('tool_checklists as tc')
+                ->leftJoin('users as app_u', 'app_u.user_id', '=', 'tc.approved_by')
+                ->leftJoin('users as comp_u', 'comp_u.user_id', '=', 'tc.completed_by')
+                ->whereIn('tc.booking_id', $bookingIds)
+                ->orderByDesc('tc.checklist_id')
+                ->get([
+                    'tc.checklist_id',
+                    'tc.booking_id',
+                    'tc.status',
+                    'app_u.given_name as app_given',
+                    'app_u.middle_name as app_middle',
+                    'app_u.last_name as app_last',
+                    'comp_u.given_name as comp_given',
+                    'comp_u.middle_name as comp_middle',
+                    'comp_u.last_name as comp_last',
+                ])
+                ->groupBy('booking_id')
+                ->map(fn ($items) => $items->first());
+        }
+
+        $bookings = $bookingModels->map(function ($b) use ($serviceReports, $ocularRoomsByBooking, $ocularRecsByBooking, $ordersByOcularBooking, $ordersByInstallBooking, $ordersById, $maintenanceRemindersByBooking, $receiptsByBookingId, $latestChecklistsByBooking) {
             $isOcular = static::isOcularBooking($b);
             $details = is_array($b->service_details) ? $b->service_details : [];
             $ocularPersonnel = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::normalizeOcularPersonnel($details['ocular_personnel'] ?? []);
             $inspectionStatus = $details['inspection_status'] ?? ($isOcular ? 'Pending Inspection' : null);
+
+            $latestCl = $latestChecklistsByBooking->get($b->booking_id);
+            $clApprovedBy = $latestCl
+                ? (trim(implode(' ', array_filter([$latestCl->app_given ?? '', $latestCl->app_middle ?? '', $latestCl->app_last ?? '']))) ?: null)
+                : ($details['checklist_approved_by_name'] ?? null);
+            $clCompletedBy = $latestCl
+                ? (trim(implode(' ', array_filter([$latestCl->comp_given ?? '', $latestCl->comp_middle ?? '', $latestCl->comp_last ?? '']))) ?: null)
+                : ($details['checklist_completed_by_name'] ?? null);
+
+            $effectiveBookingStatus = $b->booking_status;
+            if ($isOcular && $latestCl && $latestCl->status === 'Completed' && ! in_array($effectiveBookingStatus, ['Completed', 'Cancelled'], true)) {
+                $effectiveBookingStatus = 'Completed';
+                DB::table('bookings')
+                    ->where('booking_id', (int) $b->booking_id)
+                    ->whereNotIn('booking_status', ['Completed', 'Cancelled'])
+                    ->update([
+                        'booking_status' => 'Completed',
+                        'service_order_status' => 'Completed',
+                        'updated_at' => now(),
+                    ]);
+            }
 
             $latestPay = $b->payments->sortByDesc('payment_id')->first();
             $reservationPay = $b->payments->firstWhere('payment_type', 'Appointment Reservation Fee')
@@ -685,10 +762,19 @@ class CustomerBookingController extends Controller
                 'scheduled_date' => $b->scheduled_date?->format('Y-m-d H:i:s'),
                 'scheduled_date_formatted' => $b->scheduled_date ? $b->scheduled_date->format('M d, Y h:i A') : 'TBD',
                 'alternative_schedule' => $b->alternative_schedule,
-                'booking_status' => $b->booking_status,
-                'quotation_status' => $b->quotation_status ?? 'Pending Assessment',
+                'booking_status' => $effectiveBookingStatus,
+                'checklist_status' => $latestCl->status ?? null,
+                'checklist_approved_by_name' => $clApprovedBy,
+                'checklist_completed_by_name' => $clCompletedBy,
+                'quotation_status' => $b->quotation_status ?? ($isOcular ? 'Not Applicable' : 'Pending Assessment'),
                 'quotation_data' => $b->quotation_data,
-                'service_order_status' => $b->service_order_status ?? 'Pending Quotation',
+                'service_order_status' => $isOcular
+                    ? ($effectiveBookingStatus === 'Completed'
+                        ? 'Completed'
+                        : (($details['inspection_status'] ?? null) === 'Submitted'
+                            ? 'Results Ready'
+                            : ($b->service_order_status ?? 'Pending Inspection')))
+                    : ($b->service_order_status ?? 'Pending Quotation'),
                 'soa_data' => $b->soa_data,
                 'policy_acknowledged' => (bool) $b->policy_acknowledged,
                 'total_units_count' => $totalUnitsCount,
@@ -758,6 +844,29 @@ class CustomerBookingController extends Controller
             'data' => $bookings,
             'unit_orders' => $customerOrders->values(),
             'schedule_config' => $this->getScheduleConfig(),
+        ]);
+    }
+
+    /**
+     * Fetch all AC unit orders for the authenticated customer ("My Orders" tab).
+     */
+    public function unitOrdersIndex(Request $request): JsonResponse
+    {
+        $bookingsRes = $this->bookingsIndex($request);
+        $payload = $bookingsRes->getData(true);
+        $orders = collect($payload['unit_orders'] ?? []);
+
+        return response()->json([
+            'data' => $orders->values(),
+            'counts' => [
+                'all' => $orders->count(),
+                'pending_dp_review' => $orders->where('order_status', 'Pending Down Payment Review')->count(),
+                'dp_rejected' => $orders->where('order_status', 'Down Payment Rejected')->count(),
+                'pending_fulfillment' => $orders->where('order_status', 'Pending Fulfillment Selection')->count(),
+                'awaiting_install' => $orders->where('order_status', 'Awaiting Installation Schedule')->count(),
+                'in_progress' => $orders->whereIn('order_status', ['Awaiting Pickup', 'Awaiting Delivery', 'Awaiting Installation Schedule', 'Installation Scheduled'])->count(),
+                'completed' => $orders->where('order_status', 'Completed')->count(),
+            ],
         ]);
     }
 
@@ -1750,7 +1859,7 @@ class CustomerBookingController extends Controller
             'ac_unit_id' => ['nullable', 'integer'],
             'down_payment_amount' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['required', 'string', Rule::in(['Cash', 'Bank Transfer', 'GCash'])],
-            'fulfillment_type' => ['required', 'string', Rule::in(['pickup', 'delivery', 'delivery_installation'])],
+            'fulfillment_type' => ['nullable', 'string', Rule::in(['pickup', 'delivery', 'delivery_installation'])],
             'reference_number' => [
                 Rule::requiredIf(fn () => in_array($request->input('payment_method'), ['Bank Transfer', 'GCash'], true)),
                 'nullable',
@@ -1904,8 +2013,9 @@ class CustomerBookingController extends Controller
                 }
             }
 
-            $fulfillment = $validated['fulfillment_type'];
-            $deliveryFee = in_array($fulfillment, ['delivery', 'delivery_installation'], true) ? 500.00 : 0.00;
+            // Step 2: Down payment submission ONLY — fulfillment preference is unlocked after Admin Assistant review
+            $fulfillment = null;
+            $deliveryFee = 0.00;
 
             $deliveryAddress = !empty($validated['delivery_address'])
                 ? $validated['delivery_address']
@@ -1923,11 +2033,8 @@ class CustomerBookingController extends Controller
             $senderNumber = !empty($validated['sender_number']) ? $validated['sender_number'] : ($user->contact_number ?? '');
             $referenceNumber = $validated['reference_number'] ?? null;
 
-            $orderStatus = match ($fulfillment) {
-                'pickup' => 'Awaiting Pickup',
-                'delivery' => 'Awaiting Delivery',
-                default => 'Pending Installation Schedule',
-            };
+            $orderStatus = 'Pending Down Payment Review';
+            $downPaymentStatus = 'Pending Review';
 
             $orderInsertPayload = [
                 'ocular_booking_id' => $ocularBooking->booking_id,
@@ -1944,10 +2051,16 @@ class CustomerBookingController extends Controller
                 'installation_fee' => 0.00,
                 'payment_method' => $validated['payment_method'],
                 'fulfillment_type' => $fulfillment,
+                'warranty_waiver_acknowledged' => false,
+                'warranty_waiver_acknowledged_at' => null,
                 'reference_number' => $referenceNumber,
                 'sender_name' => $senderName,
                 'sender_number' => $senderNumber,
                 'down_payment_receipt_path' => $receiptPath,
+                'down_payment_status' => $downPaymentStatus,
+                'down_payment_reviewed_by' => null,
+                'down_payment_reviewed_at' => null,
+                'down_payment_review_notes' => null,
                 'delivery_address' => $deliveryAddress,
                 'contact_number' => $contactNumber,
                 'installation_fee_forfeited' => false,
@@ -1959,7 +2072,7 @@ class CustomerBookingController extends Controller
             if (Schema::hasColumn('ac_unit_orders', 'warranty_tiers_snapshot')) {
                 $snapshotTiers = app(\App\Services\WarrantyTierService::class)->resolveStoredTiers(
                     $acUnit->warranty_tiers ?? null,
-                    (int) ($acUnit->warranty_period ?? 0)
+                    ($acUnit->warranty_tiers ?? null) === null ? (int) ($acUnit->warranty_period ?? 0) : null
                 );
                 $orderInsertPayload['warranty_tiers_snapshot'] = json_encode($snapshotTiers);
             }
@@ -1999,7 +2112,7 @@ class CustomerBookingController extends Controller
                 'unit_price' => $unitPrice,
                 'spare_parts_price' => 0.00,
                 'amount_paid' => $downPayment,
-                'payment_status' => $validated['payment_method'] === 'Cash' ? 'Down Payment (Cash)' : 'Paid',
+                'payment_status' => 'Pending Review',
                 'payment_method' => $validated['payment_method'],
                 'payment_type' => 'AC Unit Down Payment',
                 'reference_number' => $referenceNumber ?? ('CASH-DP-' . $orderId),
@@ -2007,14 +2120,13 @@ class CustomerBookingController extends Controller
                 'sender_number' => $senderNumber,
                 'receipt_image' => $receiptPath,
                 'notes' => sprintf(
-                    '₱%s down payment (%.0f%%) for %s %s (%s HP %s) — Fulfillment: %s%s',
+                    '₱%s down payment (%.0f%%) for %s %s (%s HP %s) — Pending Admin Assistant Review%s',
                     number_format($downPayment, 2),
                     ($unitPrice > 0 ? ($downPayment / $unitPrice) * 100 : 50),
                     $acUnit->brand,
                     $acUnit->model,
                     $acUnit->horsepower,
                     $acUnit->ac_type,
-                    str_replace('_', ' & ', ucfirst($fulfillment)),
                     $isOrderBase && $estimatedArrival ? " | Estimated Arrival: {$estimatedArrival}" : ''
                 ),
                 'payment_date' => now(),
@@ -2022,30 +2134,18 @@ class CustomerBookingController extends Controller
                 'updated_at' => now(),
             ]);
 
-            $arReceipt = null;
-            if ($downPayment > 0) {
-                $acOrderModel = \App\Models\AcUnitOrder::find($orderId);
-                if ($acOrderModel) {
-                    $receiptService = app(\App\Services\ReceiptService::class);
-                    $staffIssuer = $receiptService->resolveDefaultStaffIssuer((int) $ocularBooking->booking_id);
-                    $arReceipt = $receiptService->issueForAcUnitOrder($acOrderModel, 'down_payment', $staffIssuer);
-                }
-            }
-
             DB::table('activity_logs')->insert([
                 'user_id' => $userId,
                 'action_type' => 'AC_UNIT_ORDER_CREATED',
                 'description' => sprintf(
-                    'Customer placed AC Unit Order #%d from Ocular Inspection #%d for %s %s (₱%s, ₱%s down payment via %s, fulfillment: %s%s).',
+                    'Customer submitted AC Unit Order #%d down payment (₱%s via %s) from Ocular Inspection #%d for %s %s — awaiting Admin Assistant review.%s',
                     $orderId,
+                    number_format($downPayment, 2),
+                    $validated['payment_method'],
                     $ocularBooking->booking_id,
                     $acUnit->brand,
                     $acUnit->model,
-                    number_format($unitPrice, 2),
-                    number_format($downPayment, 2),
-                    $validated['payment_method'],
-                    $fulfillment,
-                    $isOrderBase && $estimatedArrival ? ", Estimated Arrival: {$estimatedArrival}" : ''
+                    $isOrderBase && $estimatedArrival ? " Estimated Arrival: {$estimatedArrival}." : ''
                 ),
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -2054,9 +2154,6 @@ class CustomerBookingController extends Controller
             DB::commit();
 
             $imgPath = ($rec?->unit_image_path) ?: ($acUnit->image_path ?? null);
-            $formattedOrderReceipts = $arReceipt
-                ? [app(\App\Services\ReceiptService::class)->formatReceipt($arReceipt, 'customer')]
-                : [];
 
             $orderPayload = [
                 'order_id' => (int) $orderId,
@@ -2072,37 +2169,34 @@ class CustomerBookingController extends Controller
                 'remaining_unit_balance' => $remainingBalance,
                 'delivery_fee' => $deliveryFee,
                 'payment_method' => $validated['payment_method'],
-                'fulfillment_type' => $fulfillment,
+                'fulfillment_type' => null,
+                'warranty_waiver_acknowledged' => false,
+                'warranty_waiver_acknowledged_at' => null,
+                'reference_number' => $referenceNumber,
+                'sender_name' => $senderName,
+                'sender_number' => $senderNumber,
+                'down_payment_receipt_url' => $receiptPath ? asset('storage/' . $receiptPath) : null,
+                'down_payment_status' => $downPaymentStatus,
+                'down_payment_reviewed_at' => null,
+                'down_payment_review_notes' => null,
                 'delivery_address' => $deliveryAddress,
                 'contact_number' => $contactNumber,
                 'order_status' => $orderStatus,
                 'is_order_base' => $isOrderBase,
                 'estimated_arrival' => $estimatedArrival,
-                'receipts' => $formattedOrderReceipts,
+                'receipts' => [],
                 'unit_image_url' => $imgPath ? asset('storage/' . $imgPath) : null,
             ];
 
             $arrivalNotice = ($isOrderBase && $estimatedArrival)
-                ? " Estimated date of arrival for your Order-Base unit is on {$estimatedArrival}."
+                ? " Estimated arrival: {$estimatedArrival}."
                 : '';
 
-            $successMsg = match ($fulfillment) {
-                'delivery_installation' => sprintf(
-                    '₱%s down payment recorded!%s Proceeding to Installation schedule selection.',
-                    number_format($downPayment, 2),
-                    $arrivalNotice
-                ),
-                'delivery' => sprintf(
-                    '₱%s down payment recorded!%s Remaining unit balance and delivery fee will be paid upon delivery.',
-                    number_format($downPayment, 2),
-                    $arrivalNotice
-                ),
-                default => sprintf(
-                    '₱%s down payment recorded!%s Remaining balance will be paid upon store pick up.',
-                    number_format($downPayment, 2),
-                    $arrivalNotice
-                ),
-            };
+            $successMsg = sprintf(
+                '₱%s down payment submitted for review!%s Fulfillment options will unlock once approved.',
+                number_format($downPayment, 2),
+                $arrivalNotice
+            );
 
             return response()->json([
                 'message' => $successMsg,
@@ -2119,9 +2213,244 @@ class CustomerBookingController extends Controller
     }
 
     /**
-     * Build the dynamic booking schedule and arrival time slots.
+     * Resubmit corrected down payment details when a previous submission was rejected.
      */
-    private function getScheduleConfig(): array
+    public function resubmitAcUnitOrderDownPayment(Request $request, int $orderId): JsonResponse
+    {
+        $user = $request->user();
+        $userId = (int) $user->user_id;
+
+        $order = \App\Models\AcUnitOrder::where('order_id', $orderId)
+            ->where('client_id', $userId)
+            ->firstOrFail();
+
+        if (! in_array((string) $order->down_payment_status, ['Rejected', 'Pending Review'], true)
+            && ! in_array((string) $order->order_status, ['Down Payment Rejected', 'Pending Down Payment Review'], true)
+        ) {
+            throw ValidationException::withMessages([
+                'order_id' => ['This order down payment has already been approved and cannot be resubmitted.'],
+            ]);
+        }
+
+        $validated = $request->validate([
+            'down_payment_amount' => ['nullable', 'numeric', 'min:0'],
+            'payment_method' => ['required', 'string', Rule::in(['Cash', 'Bank Transfer', 'GCash'])],
+            'reference_number' => [
+                Rule::requiredIf(fn () => in_array($request->input('payment_method'), ['Bank Transfer', 'GCash'], true)),
+                'nullable',
+                'string',
+                'min:4',
+                'max:60',
+            ],
+            'sender_name' => ['nullable', 'string', 'max:150'],
+            'sender_number' => ['nullable', 'string', 'max:30'],
+            'receipt_image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:5120'],
+        ]);
+
+        if ($validated['payment_method'] === 'GCash' && ! empty($validated['reference_number']) && $validated['reference_number'] !== $order->reference_number) {
+            app(\App\Services\ReceiptService::class)->assertGcashReferenceAvailable($validated['reference_number'], 'GCash');
+        }
+
+        $unitPrice = (float) $order->unit_price;
+        $minDownPayment = round($unitPrice * 0.50, 2);
+        $downPayment = isset($validated['down_payment_amount']) && $validated['down_payment_amount'] !== null
+            ? round((float) $validated['down_payment_amount'], 2)
+            : (float) $order->down_payment_amount;
+
+        if ($downPayment < $minDownPayment) {
+            throw ValidationException::withMessages([
+                'down_payment_amount' => [
+                    sprintf('Down payment must be at least 50%% of the unit price (₱%s).', number_format($minDownPayment, 2)),
+                ],
+            ]);
+        }
+        if ($downPayment > $unitPrice) {
+            $downPayment = $unitPrice;
+        }
+        $remainingBalance = max(0.0, round($unitPrice - $downPayment, 2));
+
+        $receiptPath = $order->down_payment_receipt_path;
+        $newReceiptUploaded = false;
+        if ($request->hasFile('receipt_image')) {
+            $receiptPath = $request->file('receipt_image')->store('receipts/down_payments', 'public');
+            $newReceiptUploaded = true;
+        }
+
+        $senderName = ! empty($validated['sender_name']) ? $validated['sender_name'] : ($order->sender_name ?: $user->name);
+        $senderNumber = ! empty($validated['sender_number']) ? $validated['sender_number'] : ($order->sender_number ?: ($user->contact_number ?? ''));
+        $referenceNumber = $validated['reference_number'] ?? ($validated['payment_method'] === 'Cash' ? ('CASH-DP-' . $order->order_id) : null);
+
+        DB::transaction(function () use ($order, $downPayment, $remainingBalance, $validated, $referenceNumber, $senderName, $senderNumber, $receiptPath, $userId) {
+            $order->update([
+                'down_payment_amount' => $downPayment,
+                'remaining_unit_balance' => $remainingBalance,
+                'payment_method' => $validated['payment_method'],
+                'reference_number' => $referenceNumber,
+                'sender_name' => $senderName,
+                'sender_number' => $senderNumber,
+                'down_payment_receipt_path' => $receiptPath,
+                'down_payment_status' => 'Pending Review',
+                'down_payment_reviewed_by' => null,
+                'down_payment_reviewed_at' => null,
+                'down_payment_review_notes' => null,
+                'order_status' => 'Pending Down Payment Review',
+            ]);
+
+            if ($order->ocular_booking_id) {
+                $dpPayment = Payment::where('booking_id', $order->ocular_booking_id)
+                    ->where('payment_type', 'AC Unit Down Payment')
+                    ->orderByDesc('payment_id')
+                    ->first();
+
+                if ($dpPayment) {
+                    $dpPayment->update([
+                        'amount_paid' => $downPayment,
+                        'payment_status' => 'Pending Review',
+                        'payment_method' => $validated['payment_method'],
+                        'reference_number' => $referenceNumber,
+                        'sender_name' => $senderName,
+                        'sender_number' => $senderNumber,
+                        'receipt_image' => $receiptPath,
+                        'payment_date' => now(),
+                    ]);
+                }
+            }
+
+            DB::table('activity_logs')->insert([
+                'user_id' => $userId,
+                'action_type' => 'AC_UNIT_ORDER_DP_RESUBMITTED',
+                'description' => sprintf(
+                    'Customer resubmitted down payment (₱%s via %s) for AC Unit Order #%d — awaiting Admin Assistant review.',
+                    number_format($downPayment, 2),
+                    $validated['payment_method'],
+                    $order->order_id
+                ),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        $fresh = $order->fresh();
+
+        return response()->json([
+            'message' => 'Down payment resubmitted for Admin Assistant review.',
+            'data' => [
+                'order_id' => (int) $fresh->order_id,
+                'order_status' => $fresh->order_status,
+                'down_payment_status' => $fresh->down_payment_status,
+                'down_payment_amount' => (float) $fresh->down_payment_amount,
+                'remaining_unit_balance' => (float) $fresh->remaining_unit_balance,
+                'payment_method' => $fresh->payment_method,
+                'reference_number' => $fresh->reference_number,
+                'down_payment_receipt_url' => $fresh->down_payment_receipt_path ? asset('storage/' . $fresh->down_payment_receipt_path) : null,
+                'new_receipt_uploaded' => $newReceiptUploaded,
+            ],
+        ]);
+    }
+
+    /**
+     * Step 4: Customer selects fulfillment preference AFTER down payment approval.
+     */
+    public function selectAcUnitOrderFulfillment(Request $request, int $orderId): JsonResponse
+    {
+        $user = $request->user();
+        $userId = (int) $user->user_id;
+
+        $order = \App\Models\AcUnitOrder::where('order_id', $orderId)
+            ->where('client_id', $userId)
+            ->firstOrFail();
+
+        if ($order->down_payment_status !== 'Approved' || $order->order_status !== 'Pending Fulfillment Selection') {
+            throw ValidationException::withMessages([
+                'order_status' => ['Fulfillment preference can only be selected after your down payment is approved.'],
+            ]);
+        }
+
+        $validated = $request->validate([
+            'fulfillment_type' => ['required', 'string', Rule::in(['pickup', 'delivery', 'delivery_installation'])],
+            'warranty_waiver_acknowledged' => ['nullable', 'boolean'],
+            'delivery_address' => ['nullable', 'string', 'max:1000'],
+            'contact_number' => ['nullable', 'string', 'max:50'],
+        ]);
+
+        $fulfillmentType = $validated['fulfillment_type'];
+        $requiresWarrantyWaiver = in_array($fulfillmentType, ['pickup', 'delivery'], true);
+        $waiverAccepted = filter_var($request->input('warranty_waiver_acknowledged', false), FILTER_VALIDATE_BOOLEAN);
+
+        if ($requiresWarrantyWaiver && ! $waiverAccepted) {
+            throw ValidationException::withMessages([
+                'warranty_waiver_acknowledged' => [
+                    'You must confirm and acknowledge the warranty notice before selecting Pick Up or Delivery without company installation.',
+                ],
+            ]);
+        }
+
+        $deliveryFee = in_array($fulfillmentType, ['delivery', 'delivery_installation'], true) ? 500.00 : 0.00;
+        $nextOrderStatus = match ($fulfillmentType) {
+            'pickup' => 'Awaiting Pickup',
+            'delivery' => 'Awaiting Delivery',
+            default => 'Awaiting Installation Schedule',
+        };
+
+        $deliveryAddress = ! empty($validated['delivery_address'])
+            ? trim($validated['delivery_address'])
+            : ($order->delivery_address ?: ($user->address ?? ''));
+        $contactNumber = ! empty($validated['contact_number'])
+            ? trim($validated['contact_number'])
+            : ($order->contact_number ?: ($user->contact_number ?? ''));
+
+        DB::transaction(function () use ($order, $fulfillmentType, $requiresWarrantyWaiver, $deliveryFee, $nextOrderStatus, $deliveryAddress, $contactNumber, $userId) {
+            $order->update([
+                'fulfillment_type' => $fulfillmentType,
+                'warranty_waiver_acknowledged' => $requiresWarrantyWaiver,
+                'warranty_waiver_acknowledged_at' => $requiresWarrantyWaiver ? now() : null,
+                'delivery_fee' => $deliveryFee,
+                'delivery_address' => $deliveryAddress,
+                'contact_number' => $contactNumber,
+                'order_status' => $nextOrderStatus,
+            ]);
+
+            DB::table('activity_logs')->insert([
+                'user_id' => $userId,
+                'action_type' => 'AC_UNIT_ORDER_FULFILLMENT_SELECTED',
+                'description' => sprintf(
+                    'Customer selected fulfillment "%s" for AC Unit Order #%d (Status: %s%s).',
+                    $fulfillmentType,
+                    $order->order_id,
+                    $nextOrderStatus,
+                    $requiresWarrantyWaiver ? ', warranty waiver acknowledged' : ''
+                ),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        $fresh = $order->fresh();
+        $message = match ($fulfillmentType) {
+            'pickup' => 'Pick Up selected. Remaining balance will be settled upon store pick up.',
+            'delivery' => 'Delivery selected. Remaining balance + delivery fee will be settled upon delivery.',
+            default => 'Deliver & Install selected. Our Manager or Admin Assistant will confirm your installation schedule with prior notice.',
+        };
+
+        return response()->json([
+            'message' => $message,
+            'data' => [
+                'order_id' => (int) $fresh->order_id,
+                'fulfillment_type' => $fresh->fulfillment_type,
+                'order_status' => $fresh->order_status,
+                'delivery_fee' => (float) $fresh->delivery_fee,
+                'delivery_address' => $fresh->delivery_address,
+                'contact_number' => $fresh->contact_number,
+                'warranty_waiver_acknowledged' => (bool) $fresh->warranty_waiver_acknowledged,
+                'warranty_waiver_acknowledged_at' => $fresh->warranty_waiver_acknowledged_at?->toISOString(),
+            ],
+        ]);
+    }
+
+    /**
+     * Build the dynamic booking schedule and arrival time slots (shared by customer & staff calendar pickers).
+     */
+    public static function buildScheduleConfig(): array
     {
         static::autoExpireIncompletePayments();
 
@@ -2133,8 +2462,8 @@ class CustomerBookingController extends Controller
 
         $generateSlots = function (string $startTime, string $endTime, string $rateType, string $badge, bool $isDifferential) use ($interval) {
             $slots = [];
-            $startMinutes = $this->timeStringToMinutes($startTime);
-            $endMinutes = $this->timeStringToMinutes($endTime);
+            $startMinutes = static::parseMinutesStatic($startTime);
+            $endMinutes = static::parseMinutesStatic($endTime);
 
             // Handle overnight slot ranges (e.g., 17:00 to 07:00)
             if ($startMinutes > $endMinutes) {
@@ -2273,6 +2602,9 @@ class CustomerBookingController extends Controller
             $details = ! empty($b->service_details)
                 ? (is_string($b->service_details) ? (json_decode($b->service_details, true) ?: []) : (array) $b->service_details)
                 : [];
+            if (\App\Http\Controllers\SuperAdmin\SuperAdminBaseController::isCompletedOcularBookingRow($b, $details)) {
+                continue;
+            }
             $isApprovedActive = ! in_array($b->booking_status, ['Pending', 'Payment Incomplete', 'Cancelled', 'Reschedule Notice'], true);
             $isOcular = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::isOcularBookingRow($b, $details);
             $techIds = \App\Http\Controllers\SuperAdmin\SuperAdminBaseController::extractAssignedTechnicianIdsFromRow($b, $details);
@@ -2328,12 +2660,22 @@ class CustomerBookingController extends Controller
         ];
     }
 
-    private function timeStringToMinutes(string $timeStr): int
+    private function getScheduleConfig(): array
+    {
+        return static::buildScheduleConfig();
+    }
+
+    private static function parseMinutesStatic(string $timeStr): int
     {
         $parts = explode(':', $timeStr);
         $hours = isset($parts[0]) ? (int) $parts[0] : 0;
         $mins = isset($parts[1]) ? (int) $parts[1] : 0;
         return ($hours * 60) + $mins;
+    }
+
+    private function timeStringToMinutes(string $timeStr): int
+    {
+        return static::parseMinutesStatic($timeStr);
     }
 }
 
