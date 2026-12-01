@@ -695,21 +695,19 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                         Preventive Maintenance & Check-up
                                                     </h3>
                                                 </div>
-                                                <span
-                                                    className={`text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-md ${
-                                                        unit.maintenance_status === "Scheduled"
-                                                            ? "bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]"
-                                                            : isReminderActive || isReminderSoon
-                                                            ? "bg-amber-200/70 text-[#B45309]"
-                                                            : "bg-white text-[#2563EB] border border-[#C7DDFD]"
-                                                    }`}
-                                                >
-                                                    {unit.maintenance_status === "Scheduled"
-                                                        ? "Appointment Scheduled"
-                                                        : isReminderActive
-                                                        ? "Reminder Active"
-                                                        : "3-Month Cycle"}
-                                                </span>
+                                                {(unit.maintenance_status === "Scheduled" || isReminderActive) && (
+                                                    <span
+                                                        className={`text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-md ${
+                                                            unit.maintenance_status === "Scheduled"
+                                                                ? "bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]"
+                                                                : "bg-amber-200/70 text-[#B45309]"
+                                                        }`}
+                                                    >
+                                                        {unit.maintenance_status === "Scheduled"
+                                                            ? "Appointment Scheduled"
+                                                            : "Reminder Active"}
+                                                    </span>
+                                                )}
                                             </div>
 
                                             {/* Automated Reminder Date Display */}
@@ -718,11 +716,10 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                     <Calendar size={15} className="text-blue-600 shrink-0" />
                                                     <div className="min-w-0">
                                                         <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                            Automated Reminder Date
+                                                            Next Date of Service
                                                         </span>
                                                         <span className="block text-xs font-extrabold text-slate-900 truncate">
-                                                            {unit.automated_reminder_datetime_formatted ||
-                                                                unit.automated_reminder_formatted}
+                                                            {unit.automated_reminder_formatted}
                                                         </span>
                                                     </div>
                                                 </div>
@@ -742,12 +739,10 @@ export default function WarrantyTracking({ addToast, onNavigate, onSelectService
                                                     </span>
                                                 </div>
                                             ) : (
-                                                <div className="grid grid-cols-4 gap-2 text-center">
+                                                <div className="grid grid-cols-2 gap-2 text-center">
                                                     {[
                                                         { label: "Days", value: maintenanceCountdown.days },
                                                         { label: "Hours", value: pad2(maintenanceCountdown.hours) },
-                                                        { label: "Minutes", value: pad2(maintenanceCountdown.minutes) },
-                                                        { label: "Seconds", value: pad2(maintenanceCountdown.seconds) },
                                                     ].map((box) => (
                                                         <div
                                                             key={box.label}

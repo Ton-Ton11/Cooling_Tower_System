@@ -252,7 +252,7 @@ export function CompletedBookingDueAlertBanner({
                                     </span>
                                 </div>
                                 <p className="text-[11px] text-amber-900 mt-1">
-                                    3-month reminder ended{item.last_reminded_formatted ? ` (${item.last_reminded_formatted})` : ""}. New 3-month cycle #{cycleNumber} started{nextDueText ? ` • Due ${nextDueText}` : ""}.
+                                    Reminder ended{item.last_reminded_formatted ? ` (${item.last_reminded_formatted})` : ""}. Next service cycle #{cycleNumber} started{nextDueText ? ` • Next Date of Service: ${nextDueText}` : ""}.
                                 </p>
                             </div>
                         </div>
@@ -413,7 +413,7 @@ export default function MaintenanceReminderCountdown({
 
         return (
             <div
-                title={`Repair/Check-up & Cleaning/Preventive Maintenance Reminder — Due ${activeReminder.due_date_formatted}`}
+                title={`Repair/Check-up & Cleaning/Preventive Maintenance Reminder — Next Date of Service: ${activeReminder.due_date_formatted}`}
                 style={{
                     marginTop: 5,
                     padding: "5px 8px",
@@ -493,7 +493,7 @@ export default function MaintenanceReminderCountdown({
                                 whiteSpace: "nowrap",
                             }}
                         >
-                            {countdown.days}d {pad2(countdown.hours)}h {pad2(countdown.minutes)}m {pad2(countdown.seconds)}s
+                            {countdown.days}d {pad2(countdown.hours)}h
                         </time>
                     )}
                     {!isDueNow && (
@@ -521,7 +521,7 @@ export default function MaintenanceReminderCountdown({
             ? { bg: "#FFFBEB", border: "#FDE68A", accent: "#B45309", label: "Due Now" }
             : isDueSoon
             ? { bg: "#FFFBEB", border: "#FDE68A", accent: "#B45309", label: "Due Soon" }
-            : { bg: "#EFF6FF", border: "#BFDBFE", accent: "#1D4ED8", label: "3-Month Cycle" };
+            : { bg: "#EFF6FF", border: "#BFDBFE", accent: "#1D4ED8", label: "" };
 
         return (
             <div
@@ -556,20 +556,22 @@ export default function MaintenanceReminderCountdown({
                         <Bell size={13} color={tone.accent} />
                         <span>Reminder Countdown</span>
                     </span>
-                    <span
-                        style={{
-                            fontSize: 10,
-                            fontWeight: 800,
-                            textTransform: "uppercase",
-                            padding: "2px 8px",
-                            borderRadius: 999,
-                            background: "#FFFFFF",
-                            border: `1px solid ${tone.border}`,
-                            color: tone.accent,
-                        }}
-                    >
-                        {tone.label}
-                    </span>
+                    {tone.label && (
+                        <span
+                            style={{
+                                fontSize: 10,
+                                fontWeight: 800,
+                                textTransform: "uppercase",
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                background: "#FFFFFF",
+                                border: `1px solid ${tone.border}`,
+                                color: tone.accent,
+                            }}
+                        >
+                            {tone.label}
+                        </span>
+                    )}
                 </div>
 
                 <p style={{ margin: "0 0 10px", fontSize: 11, color: "#475569", fontWeight: 600 }}>
@@ -592,7 +594,7 @@ export default function MaintenanceReminderCountdown({
                         }}
                     >
                         <CheckCircle2 size={14} />
-                        <span>Follow-up service scheduled (Due {activeReminder.due_date_formatted})</span>
+                        <span>Follow-up service scheduled (Next Date of Service: {activeReminder.due_date_formatted})</span>
                     </div>
                 ) : isDueNow ? (
                     <div
@@ -618,7 +620,7 @@ export default function MaintenanceReminderCountdown({
                         aria-label={countdown.localizedSummary}
                         style={{
                             display: "grid",
-                            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                             gap: 6,
                             textAlign: "center",
                         }}
@@ -626,8 +628,6 @@ export default function MaintenanceReminderCountdown({
                         {[
                             { label: "Days", value: countdown.days },
                             { label: "Hrs", value: pad2(countdown.hours) },
-                            { label: "Mins", value: pad2(countdown.minutes) },
-                            { label: "Secs", value: pad2(countdown.seconds) },
                         ].map((box) => (
                             <div
                                 key={box.label}
@@ -677,7 +677,7 @@ export default function MaintenanceReminderCountdown({
                     }}
                 >
                     <span>Last Service: {activeReminder.last_service_formatted}</span>
-                    <strong style={{ color: "#1E2F5F" }}>Due: {activeReminder.due_date_formatted}</strong>
+                    <strong style={{ color: "#1E2F5F" }}>Next Date of Service: {activeReminder.due_date_formatted}</strong>
                 </div>
             </div>
         );
@@ -707,7 +707,7 @@ export default function MaintenanceReminderCountdown({
         ? "Due Soon"
         : cycleNumber > 1
         ? `Cycle #${cycleNumber}`
-        : "3-Month Cycle";
+        : "";
 
     return (
         <div className={`mt-3.5 rounded-xl border p-3.5 sm:p-4 ${cardTone}`}>
@@ -753,9 +753,11 @@ export default function MaintenanceReminderCountdown({
                             />
                             <span>Automated Reminder</span>
                         </span>
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${statusBadgeClass}`}>
-                            {statusText}
-                        </span>
+                        {statusText && (
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${statusBadgeClass}`}>
+                                {statusText}
+                            </span>
+                        )}
                     </div>
 
                     <p className="text-xs font-semibold text-[#334155]">
@@ -765,7 +767,7 @@ export default function MaintenanceReminderCountdown({
                     <div className="flex items-center gap-2 text-[11px] text-[#64748B] flex-wrap">
                         <span className="inline-flex items-center gap-1">
                             <Calendar size={12} className="text-[#2563EB]" />
-                            <span>Due <strong className="text-[#172B4D]">{activeReminder.due_date_formatted}</strong></span>
+                            <span>Next Date of Service: <strong className="text-[#172B4D]">{activeReminder.due_date_formatted}</strong></span>
                         </span>
                         <span>&bull;</span>
                         <span>Since {activeReminder.last_service_formatted}</span>
@@ -788,13 +790,11 @@ export default function MaintenanceReminderCountdown({
                         <time
                             dateTime={countdown.isoDuration}
                             aria-label={countdown.localizedSummary}
-                            className="grid grid-cols-4 gap-1.5 text-center"
+                            className="grid grid-cols-2 gap-1.5 text-center"
                         >
                             {[
                                 { label: "Days", value: countdown.days },
                                 { label: "Hrs", value: pad2(countdown.hours) },
-                                { label: "Mins", value: pad2(countdown.minutes) },
-                                { label: "Secs", value: pad2(countdown.seconds) },
                             ].map((unit) => (
                                 <div
                                     key={unit.label}

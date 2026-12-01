@@ -2443,7 +2443,10 @@ class ToolChecklistController extends Controller
         $hasUnresolved = $c->items->contains(fn ($i) => strtolower($i->item_type ?? '') === 'tool' && $i->status === 'assigned');
         $isOcular = $this->isOcularBooking($c->booking);
         $bDetails = is_array($c->booking?->service_details ?? null) ? $c->booking->service_details : [];
-        $ocularPersonnel = is_array($bDetails['ocular_personnel'] ?? null) ? $bDetails['ocular_personnel'] : [];
+        $ocularPersonnel = is_array($bDetails['ocular_personnel'] ?? null) ? array_values($bDetails['ocular_personnel']) : [];
+        $assignedTechnicians = is_array($bDetails['assigned_technicians'] ?? null) ? array_values($bDetails['assigned_technicians']) : [];
+        $additionalTeams = is_array($bDetails['additional_teams'] ?? null) ? array_values($bDetails['additional_teams']) : [];
+        $additionalTechnicians = is_array($bDetails['additional_technicians'] ?? null) ? array_values($bDetails['additional_technicians']) : [];
 
         $leadName = $c->booking?->leadTechnician ? $c->booking->leadTechnician->name : null;
         $assistantName = $c->booking?->assistantTechnician ? $c->booking->assistantTechnician->name : null;
@@ -2478,6 +2481,10 @@ class ToolChecklistController extends Controller
             'assistant_technician_name' => $assistantName,
             'team_id' => $c->team_id ? (int) $c->team_id : null,
             'team_name' => $teamName,
+            'assigned_technicians' => $assignedTechnicians,
+            'additional_teams' => $additionalTeams,
+            'additional_technicians' => $additionalTechnicians,
+            'ocular_personnel' => $ocularPersonnel,
             'partially_approved_by' => $c->partially_approved_by ? (int) $c->partially_approved_by : null,
             'partially_approved_by_name' => $c->partiallyApprovedBy ? $c->partiallyApprovedBy->name : null,
             'partially_approved_at' => $c->partially_approved_at?->toISOString(),
@@ -2507,6 +2514,10 @@ class ToolChecklistController extends Controller
                 'team_name' => $teamName,
                 'lead_technician_name' => $leadName,
                 'assistant_technician_name' => $assistantName,
+                'assigned_technicians' => $assignedTechnicians,
+                'additional_teams' => $additionalTeams,
+                'additional_technicians' => $additionalTechnicians,
+                'ocular_personnel' => $ocularPersonnel,
             ] : null,
             'items_count' => $c->items->count(),
             'total_items_count' => $c->items->count(),

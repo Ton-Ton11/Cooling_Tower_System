@@ -208,6 +208,143 @@ function QtyStepper({
     );
 }
 
+const buildChecklistTechRows = (cl) => {
+    if (!cl) return [];
+    const rows = [];
+    const seen = new Set();
+
+    const pushUnique = (name, badge, tone, userId = null) => {
+        const cleanName = String(name || "").trim();
+        if (!cleanName) return;
+        const idKey = userId ? `id:${userId}` : null;
+        const nameKey = `name:${cleanName.toLowerCase()}`;
+        if ((idKey && seen.has(idKey)) || seen.has(nameKey)) return;
+        if (idKey) seen.add(idKey);
+        seen.add(nameKey);
+        rows.push({ name: cleanName, badge, tone });
+    };
+
+    const ocularList = Array.isArray(cl.ocular_personnel)
+        ? cl.ocular_personnel
+        : Array.isArray(cl.booking?.ocular_personnel)
+        ? cl.booking.ocular_personnel
+        : [];
+    if (cl.is_ocular_inspection && ocularList.length > 0) {
+        ocularList.forEach((p) => {
+            const isAdmin =
+                Number(p.role_id) === 3 ||
+                p.personnel_role === "admin_assistant" ||
+                String(p.role_name || p.role || "").toLowerCase().includes("admin");
+            pushUnique(
+                p.full_name || p.name,
+                isAdmin ? "Admin Asst" : (p.role_name || p.role || "Tech"),
+                isAdmin ? "extra" : "lead",
+                p.user_id
+            );
+        });
+        return rows;
+    }
+
+    const leadName = cl.lead_technician_name || cl.booking?.lead_technician_name;
+    const asstName = cl.assistant_technician_name || cl.booking?.assistant_technician_name;
+    if (leadName) pushUnique(leadName, "Lead", "lead");
+    if (asstName) pushUnique(asstName, "Assistant", "assistant");
+
+    const assignedList = Array.isArray(cl.assigned_technicians)
+        ? cl.assigned_technicians
+        : Array.isArray(cl.booking?.assigned_technicians)
+        ? cl.booking.assigned_technicians
+        : [];
+    assignedList.forEach((t) => {
+        pushUnique(t.full_name || t.name, t.team_name || "Technician", "extra", t.user_id);
+    });
+
+    const extraTeams = Array.isArray(cl.additional_teams)
+        ? cl.additional_teams
+        : Array.isArray(cl.booking?.additional_teams)
+        ? cl.booking.additional_teams
+        : [];
+    extraTeams.forEach((tm) => {
+        if (Array.isArray(tm.members)) {
+            tm.members.forEach((m) => {
+                pushUnique(m.full_name || m.name, tm.team_name || "Technician", "extra", m.user_id);
+            });
+        }
+    });
+
+    const extraTechs = Array.isArray(cl.additional_technicians)
+        ? cl.additional_technicians
+        : Array.isArray(cl.booking?.additional_technicians)
+        ? cl.booking.additional_technicians
+        : [];
+    extraTechs.forEach((t) => {
+        pushUnique(t.full_name || t.name, t.team_name || "Technician", "extra", t.user_id);
+    });
+
+    if (rows.length === 0 && cl.technician_name) {
+        pushUnique(cl.technician_name, "Tech", "lead", cl.technician_id);
+    }
+
+    return rows;
+};
+
+const renderChecklistTechList = (cl) => {
+    const rows = buildChecklistTechRows(cl);
+    if (rows.length === 0) {
+        return <span style={{ color: "#9CA3AF" }}>No team</span>;
+    }
+    return (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {rows.map((tech, idx) => {
+                const isLead = tech.tone === "lead";
+                const isAsst = tech.tone === "assistant";
+                return (
+                    <div
+                        key={`${tech.name}-${idx}`}
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: isLead ? "#1E40AF" : isAsst ? "#065F46" : "#334155",
+                            whiteSpace: "nowrap",
+                        }}
+                    >
+                        <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke={isLead ? "#2563EB" : isAsst ? "#059669" : "#64748B"}
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            style={{ flexShrink: 0 }}
+                        >
+                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                        </svg>
+                        <span>{tech.name}</span>
+                        <span
+                            style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                background: isLead ? "#DBEAFE" : isAsst ? "#D1FAE5" : "#F1F5F9",
+                                color: isLead ? "#1D4ED8" : isAsst ? "#047857" : "#475569",
+                                padding: "1px 6px",
+                                borderRadius: 5,
+                            }}
+                        >
+                            {tech.badge}
+                        </span>
+                    </div>
+                );
+            })}
+        </div>
+    );
+};
+
 export default function Checklists({
     addToast,
     onDataChanged,
@@ -595,6 +732,13 @@ export default function Checklists({
                     ""
                 ).toLowerCase();
                 if (team.includes(q)) return true;
+
+                const rosterMatch = buildChecklistTechRows(c).some(
+                    (t) =>
+                        t.name.toLowerCase().includes(q) ||
+                        String(t.badge || "").toLowerCase().includes(q)
+                );
+                if (rosterMatch) return true;
 
                 const tech = (
                     c.technician_name ||
@@ -1757,41 +1901,7 @@ export default function Checklists({
                                                     fontSize: 12,
                                                 }}
                                             >
-                                                {cl.team_name ? (
-                                                    <div
-                                                        style={{
-                                                            fontWeight: 600,
-                                                            color: "#1D4ED8",
-                                                            display: "flex",
-                                                            alignItems:
-                                                                "center",
-                                                            gap: 5,
-                                                        }}
-                                                    >
-                                                        <UsersIcon size={13} color="#1D4ED8" />
-                                                        <span>
-                                                            {cl.team_name}
-                                                        </span>
-                                                    </div>
-                                                ) : (
-                                                    <span
-                                                        style={{
-                                                            color: "#9CA3AF",
-                                                        }}
-                                                    >
-                                                        No team
-                                                    </span>
-                                                )}
-                                                <div
-                                                    style={{
-                                                        fontSize: 11,
-                                                        color: "#6B7280",
-                                                        marginTop: 2,
-                                                    }}
-                                                >
-                                                    Tech:{" "}
-                                                    {cl.technician_name || "—"}
-                                                </div>
+                                                {renderChecklistTechList(cl)}
                                             </td>
                                             <td
                                                 style={{
@@ -1984,10 +2094,10 @@ export default function Checklists({
                                 <div style={{ fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
                                     Team & Booking Status
                                 </div>
-                                <div style={{ fontSize: 12, fontWeight: 700, color: "#1E2F5F", marginTop: 2 }}>
-                                    {managingChecklist.team_name || managingChecklist.technician_name || "Assigned Team"}
+                                <div style={{ marginTop: 4 }}>
+                                    {renderChecklistTechList(managingChecklist)}
                                 </div>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 3 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6 }}>
                                     <StatusBadge
                                         status={
                                             managingChecklist.booking_status ||
@@ -1995,11 +2105,6 @@ export default function Checklists({
                                             (managingChecklist.status === "Approved" ? "In-Progress" : "Approved")
                                         }
                                     />
-                                    {managingChecklist.technician_name && (
-                                        <span style={{ fontSize: 10, color: "#64748B" }}>
-                                            By {managingChecklist.technician_name}
-                                        </span>
-                                    )}
                                 </div>
                             </div>
                         </div>

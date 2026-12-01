@@ -1704,6 +1704,14 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser, navMeta,
         }));
     };
 
+    const handleClearAllItems = () => {
+        setForm((prev) => ({
+            ...prev,
+            items: [createEmptyItemRow(prev.document_type)],
+        }));
+        addToast("All item rows cleared.");
+    };
+
     const handleRemoveItem = (uid) => {
         setForm((prev) => {
             if (prev.items.length <= 1) {
@@ -2513,14 +2521,28 @@ function Documents({ addToast, endpoints, currentUser: propCurrentUser, navMeta,
                             </p>
                         </div>
 
-                        <button
-                            type="button"
-                            className="btn-primary"
-                            onClick={handleAddItem}
-                        >
-                            <PlusIcon size={15} />
-                            <span>Add Item Row</span>
-                        </button>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={handleClearAllItems}
+                                style={{
+                                    color: "#DC2626",
+                                    borderColor: "#FECACA",
+                                    background: "#FEF2F2",
+                                }}
+                            >
+                                Clear All
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={handleAddItem}
+                            >
+                                <PlusIcon size={15} />
+                                <span>Add Item Row</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div style={{ overflowX: "auto" }}>

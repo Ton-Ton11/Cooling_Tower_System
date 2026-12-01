@@ -950,7 +950,24 @@ abstract class SuperAdminBaseController extends Controller
                 ->groupBy('booking_id');
         }
 
-        return $rows->map(function ($row) use ($latestChecklistByBooking, $unitOrdersByInstall, $unitOrdersById, $itemOrdersByBooking, $itemOrdersById, $maintenanceRemindersByBooking, $paymentsByBooking) {
+        $turnoverTechIds = collect();
+        foreach ($rows as $r) {
+            $sd = ! empty($r->service_details)
+                ? (is_string($r->service_details) ? (json_decode($r->service_details, true) ?: []) : (is_array($r->service_details) ? $r->service_details : []))
+                : [];
+            if (! empty($sd['payment_turnover']['collected_by_tech_id'])) {
+                $turnoverTechIds->push((int) $sd['payment_turnover']['collected_by_tech_id']);
+            }
+        }
+        $turnoverTechIds = $turnoverTechIds->filter()->unique()->values()->all();
+        $turnoverSubmittersById = ! empty($turnoverTechIds)
+            ? DB::table('users')
+                ->whereIn('user_id', $turnoverTechIds)
+                ->get(['user_id', 'given_name', 'middle_name', 'last_name'])
+                ->keyBy('user_id')
+            : collect();
+
+        return $rows->map(function ($row) use ($latestChecklistByBooking, $unitOrdersByInstall, $unitOrdersById, $itemOrdersByBooking, $itemOrdersById, $maintenanceRemindersByBooking, $paymentsByBooking, $turnoverSubmittersById) {
             $leadId = $row->lead_technician_id ?? $row->assigned_tech_id ?? null;
             $leadName = $row->lead_tech_user_id
                 ? $this->formatName($row->lead_tech_given_name, $row->lead_tech_middle_name, $row->lead_tech_last_name)
@@ -1113,6 +1130,27 @@ abstract class SuperAdminBaseController extends Controller
                 }
             }
 
+            $paymentTurnover = $serviceDetails['payment_turnover'] ?? null;
+            $turnoverSubmittedByName = null;
+            if (is_array($paymentTurnover)) {
+                $turnoverSubmittedByName = ! empty($paymentTurnover['collected_by_tech_name'])
+                    ? trim((string) $paymentTurnover['collected_by_tech_name'])
+                    : null;
+                if (! $turnoverSubmittedByName && ! empty($paymentTurnover['collected_by_tech_id'])) {
+                    $submitter = $turnoverSubmittersById->get((int) $paymentTurnover['collected_by_tech_id']);
+                    if ($submitter) {
+                        $turnoverSubmittedByName = $this->formatName(
+                            $submitter->given_name,
+                            $submitter->middle_name,
+                            $submitter->last_name
+                        );
+                    }
+                }
+                if ($turnoverSubmittedByName) {
+                    $paymentTurnover['collected_by_tech_name'] = $turnoverSubmittedByName;
+                }
+            }
+
             return [
                 'booking_id' => (int) $row->booking_id,
                 'client_id' => (int) $row->client_id,
@@ -1205,7 +1243,8 @@ abstract class SuperAdminBaseController extends Controller
                     'job_started_at' => $row->job_started_at,
                     'job_completed_at' => $row->job_completed_at,
                 ] : null,
-                'payment_turnover' => $serviceDetails['payment_turnover'] ?? null,
+                'payment_turnover' => $paymentTurnover,
+                'turnover_submitted_by_name' => $turnoverSubmittedByName,
                 'requested_by_name' => $serviceDetails['requested_by_name'] ?? null,
                 'rating' => isset($row->rating) && $row->rating !== null ? (int) $row->rating : null,
                 'feedback' => $row->feedback_text ?? null,

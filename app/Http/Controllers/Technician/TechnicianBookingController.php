@@ -806,6 +806,11 @@ class TechnicianBookingController extends TechnicianBaseController
             $partsReplacedValue = sprintf('%dx %s', (int) $linkedItemOrder->quantity, $linkedItemOrder->item_name ?? 'Spare Part');
         }
 
+        $techUser = $request->user();
+        $techFullName = $techUser
+            ? $this->formatName($techUser->given_name, $techUser->middle_name, $techUser->last_name)
+            : null;
+
         $serviceDetails['payment_turnover'] = [
             'total_service_price' => $totalServicePrice,
             'installation_fee' => $installationFee,
@@ -832,6 +837,7 @@ class TechnicianBookingController extends TechnicianBaseController
             'proof_image_path' => $proofImagePath,
             'proof_image_url' => $proofImageUrl,
             'collected_by_tech_id' => $userId,
+            'collected_by_tech_name' => $techFullName,
             'turned_over_at' => now()->toISOString(),
             'status' => 'Turned Over to Manager — Awaiting Verification',
             'is_invalid' => false,

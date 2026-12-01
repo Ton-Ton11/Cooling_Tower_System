@@ -213,6 +213,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
     const [matchingTemplates, setMatchingTemplates] = useState([]);
     const [templatesLoading, setTemplatesLoading] = useState(false);
     const [selectedTemplateId, setSelectedTemplateId] = useState(null); // null = Custom Checklist
+    const [customChecklistConfirmOpen, setCustomChecklistConfirmOpen] = useState(false);
 
     // Review Modal State (Pop-up before submitting)
     const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -402,7 +403,9 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                 TECHNICIAN_ENDPOINTS.bookingChecklistTemplates(job.booking_id)
             );
             const recommended = Array.isArray(data?.recommended) ? data.recommended : [];
-            setMatchingTemplates(recommended);
+            const others = Array.isArray(data?.other_templates) ? data.other_templates : [];
+            const combined = [...recommended, ...others];
+            setMatchingTemplates(combined);
             if (autoSelectRecommended && recommended.length > 0) {
                 const isOcular = Boolean(
                     job.is_ocular_inspection ||
@@ -441,6 +444,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
         setSelectedItemsMap({});
         setSelectedTemplateId(null);
         setMatchingTemplates([]);
+        setCustomChecklistConfirmOpen(false);
         setCatalogSearch("");
         setActiveCategoryTab("hand_tools");
         setReviewModalOpen(false);
@@ -991,7 +995,7 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                     </div>
                 </div>
 
-                {/* Template Selector Bar (Recommended Templates + Custom Checklist) */}
+                {/* Template Selector Bar (Tools Man Templates + Upper-Left Hamburger for Custom Checklist) */}
                 {!editingChecklist && (
                     <div
                         className="card"
@@ -1004,89 +1008,125 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                         }}
                     >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span style={{ fontSize: 12, fontWeight: 700, color: "#1E2F5F" }}>
-                                Checklist Mode
-                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setCustomChecklistConfirmOpen(true)}
+                                    title="Create Custom Checklist"
+                                    aria-label="Create Custom Checklist"
+                                    style={{
+                                        width: 30,
+                                        height: 30,
+                                        borderRadius: 8,
+                                        border: "1px solid",
+                                        borderColor: selectedTemplateId === null ? "#2563EB" : "#CBD5E1",
+                                        background: selectedTemplateId === null ? "#EFF6FF" : "#FFFFFF",
+                                        color: selectedTemplateId === null ? "#2563EB" : "#1E2F5F",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        cursor: "pointer",
+                                        padding: 0,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <svg
+                                        width="16"
+                                        height="16"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                    >
+                                        <line x1="3" y1="6" x2="21" y2="6" />
+                                        <line x1="3" y1="12" x2="21" y2="12" />
+                                        <line x1="3" y1="18" x2="21" y2="18" />
+                                    </svg>
+                                </button>
+                                <span style={{ fontSize: 12, fontWeight: 700, color: "#1E2F5F" }}>
+                                    Checklist Mode
+                                </span>
+                            </div>
                             {templatesLoading && (
                                 <span style={{ fontSize: 11, color: "#64748B" }}>
-                                    Matching templates...
+                                    Loading templates...
                                 </span>
                             )}
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                            {matchingTemplates.map((tpl) => {
-                                const active = Number(selectedTemplateId) === Number(tpl.id);
-                                return (
-                                    <button
-                                        key={tpl.id}
-                                        type="button"
-                                        onClick={() => applyTemplateSelection(tpl, isBuilderOcular)}
-                                        style={{
-                                            display: "flex",
-                                            alignItems: "center",
-                                            gap: 8,
-                                            padding: "8px 12px",
-                                            borderRadius: 9,
-                                            border: "1.5px solid",
-                                            borderColor: active ? "#2563EB" : "#CBD5E1",
-                                            background: active ? "#EFF6FF" : "#FFFFFF",
-                                            color: "#1E2F5F",
-                                            cursor: "pointer",
-                                            textAlign: "left",
-                                        }}
-                                    >
-                                        <div>
-                                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                                <span style={{ fontSize: 12.5, fontWeight: 700 }}>
-                                                    {tpl.name}
-                                                </span>
-                                                <span
-                                                    style={{
-                                                        fontSize: 10,
-                                                        fontWeight: 700,
-                                                        padding: "1px 7px",
-                                                        borderRadius: 999,
-                                                        background: "#DCFCE7",
-                                                        color: "#15803D",
-                                                    }}
-                                                >
-                                                    Recommended
-                                                </span>
+                            {matchingTemplates.length === 0 && !templatesLoading ? (
+                                <span style={{ fontSize: 12, color: "#64748B" }}>
+                                    No templates created yet. Use the menu icon above for a custom checklist.
+                                </span>
+                            ) : (
+                                matchingTemplates.map((tpl) => {
+                                    const active = Number(selectedTemplateId) === Number(tpl.id);
+                                    const unitLabels = Array.isArray(tpl.unit_types)
+                                        ? tpl.unit_types.map((u) => u.name).filter(Boolean)
+                                        : [];
+                                    return (
+                                        <button
+                                            key={tpl.id}
+                                            type="button"
+                                            onClick={() => applyTemplateSelection(tpl, isBuilderOcular)}
+                                            style={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 8,
+                                                padding: "8px 12px",
+                                                borderRadius: 9,
+                                                border: "1.5px solid",
+                                                borderColor: active ? "#2563EB" : "#CBD5E1",
+                                                background: active ? "#EFF6FF" : "#FFFFFF",
+                                                color: "#1E2F5F",
+                                                cursor: "pointer",
+                                                textAlign: "left",
+                                            }}
+                                        >
+                                            <div>
+                                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                                    <span style={{ fontSize: 12.5, fontWeight: 700 }}>
+                                                        {tpl.name}
+                                                    </span>
+                                                    {tpl.is_recommended ? (
+                                                        <span
+                                                            style={{
+                                                                fontSize: 10,
+                                                                fontWeight: 700,
+                                                                padding: "1px 7px",
+                                                                borderRadius: 999,
+                                                                background: "#DCFCE7",
+                                                                color: "#15803D",
+                                                            }}
+                                                        >
+                                                            Recommended
+                                                        </span>
+                                                    ) : tpl.service_name ? (
+                                                        <span
+                                                            style={{
+                                                                fontSize: 10,
+                                                                fontWeight: 700,
+                                                                padding: "1px 7px",
+                                                                borderRadius: 999,
+                                                                background: "#F1F5F9",
+                                                                color: "#475569",
+                                                            }}
+                                                        >
+                                                            {tpl.service_name}
+                                                        </span>
+                                                    ) : null}
+                                                </div>
+                                                <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
+                                                    {tpl.items_count} items · M:{tpl.materials_count} H:{tpl.hand_tools_count} P:{tpl.power_tools_count}
+                                                    {unitLabels.length > 0 ? ` · ${unitLabels.join(", ")}` : ""}
+                                                </div>
                                             </div>
-                                            <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
-                                                {tpl.items_count} items · M:{tpl.materials_count} H:{tpl.hand_tools_count} P:{tpl.power_tools_count}
-                                            </div>
-                                        </div>
-                                    </button>
-                                );
-                            })}
-
-                            <button
-                                type="button"
-                                onClick={() => setSelectedTemplateId(null)}
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 8,
-                                    padding: "8px 12px",
-                                    borderRadius: 9,
-                                    border: "1.5px solid",
-                                    borderColor: selectedTemplateId === null ? "#2563EB" : "#CBD5E1",
-                                    background: selectedTemplateId === null ? "#EFF6FF" : "#FFFFFF",
-                                    color: "#1E2F5F",
-                                    cursor: "pointer",
-                                    textAlign: "left",
-                                }}
-                            >
-                                <div>
-                                    <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                                        Custom Checklist
-                                    </div>
-                                    <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
-                                        All worker inventory
-                                    </div>
-                                </div>
-                            </button>
+                                        </button>
+                                    );
+                                })
+                            )}
                         </div>
                     </div>
                 )}
@@ -1490,6 +1530,22 @@ export default function TechnicianJobs({ addToast, onDataChanged }) {
                         </button>
                     </div>
                 </div>
+
+                {/* ── CUSTOM CHECKLIST CONFIRMATION MODAL ── */}
+                <Modal
+                    open={customChecklistConfirmOpen}
+                    title="Create Custom Checklist?"
+                    message="Switch to a custom checklist to pick any available tools and materials from worker's inventory?"
+                    confirmLabel="Yes, Custom Checklist"
+                    cancelLabel="Cancel"
+                    onConfirm={() => {
+                        setSelectedTemplateId(null);
+                        setSelectedItemsMap({});
+                        setCustomChecklistConfirmOpen(false);
+                        addToast?.("Switched to Custom Checklist.", "success");
+                    }}
+                    onCancel={() => setCustomChecklistConfirmOpen(false)}
+                />
 
                 {/* ── REVIEW MODAL (Submit or Cancel) ── */}
                 <Modal

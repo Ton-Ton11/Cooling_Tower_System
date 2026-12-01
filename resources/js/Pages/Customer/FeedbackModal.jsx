@@ -27,6 +27,47 @@ export default function FeedbackModal({ booking, isOpen, onClose, onSuccess, add
     const proofImageUrl = formatStorageUrl(turnover.proof_image_url || "");
     const teamDisplay = booking.assigned_team_name || booking.assigned_tech_name || "Assigned Team";
 
+    const assignedTechnicians = (() => {
+        const list = [];
+        const seen = new Set();
+        const pushUnique = (name, badge, tone = "slate") => {
+            const clean = String(name || "").trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            if (seen.has(key)) return;
+            seen.add(key);
+            list.push({ name: clean, badge, tone });
+        };
+
+        if (booking.is_ocular_inspection && Array.isArray(booking.ocular_personnel) && booking.ocular_personnel.length > 0) {
+            booking.ocular_personnel.forEach((p) => {
+                const isAdmin =
+                    Number(p.role_id) === 3 ||
+                    p.personnel_role === "admin_assistant" ||
+                    String(p.role_name || p.role || "").toLowerCase().includes("admin");
+                pushUnique(
+                    p.name || p.full_name,
+                    isAdmin ? "Admin Asst" : (p.role || p.role_name || "Tech"),
+                    isAdmin ? "slate" : "blue"
+                );
+            });
+            return list;
+        }
+
+        if (booking.lead_technician_name) {
+            pushUnique(booking.lead_technician_name, "Lead", "blue");
+        }
+        if (booking.assistant_technician_name) {
+            pushUnique(booking.assistant_technician_name, "Assistant", "emerald");
+        }
+        if (Array.isArray(booking.additional_technicians)) {
+            booking.additional_technicians.forEach((t) => {
+                pushUnique(t.full_name || t.name, t.team_name || "Technician", "slate");
+            });
+        }
+        return list;
+    })();
+
     const ratingDescriptions = {
         1: "Poor - Very unsatisfied with the service",
         2: "Fair - Needs significant improvement",
@@ -147,7 +188,36 @@ export default function FeedbackModal({ booking, isOpen, onClose, onSuccess, add
                             </div>
                         )}
                         <div className="border-t border-gray-200 pt-2 text-gray-700">
-                            <span className="font-bold text-gray-900">Technicians:</span> {teamDisplay}
+                            <span className="font-bold text-gray-900 block mb-1.5">
+                                Technicians{assignedTechnicians.length > 0 ? ` (${assignedTechnicians.length})` : ""}:
+                            </span>
+                            {assignedTechnicians.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {assignedTechnicians.map((tech, idx) => (
+                                        <span
+                                            key={`${tech.name}-${idx}`}
+                                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-gray-800"
+                                        >
+                                            <span>{tech.name}</span>
+                                            {tech.badge && (
+                                                <span
+                                                    className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                                                        tech.tone === "blue"
+                                                            ? "bg-blue-100 text-blue-700"
+                                                            : tech.tone === "emerald"
+                                                            ? "bg-emerald-100 text-emerald-700"
+                                                            : "bg-slate-100 text-slate-600"
+                                                    }`}
+                                                >
+                                                    {tech.badge}
+                                                </span>
+                                            )}
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : (
+                                <span>{teamDisplay}</span>
+                            )}
                         </div>
                     </div>
 

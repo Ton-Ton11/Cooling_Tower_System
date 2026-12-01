@@ -158,6 +158,53 @@ const bookingTriggersDisband = (booking) => {
     return allIds.length >= 3 && allIds.length % 2 === 1;
 };
 
+const buildAssignedTechRows = (booking) => {
+    if (!booking) return [];
+    const rows = [];
+    const seen = new Set();
+
+    const pushUnique = (name, badge, tone, userId = null) => {
+        const cleanName = String(name || "").trim();
+        if (!cleanName) return;
+        const key = userId ? `id:${userId}` : `name:${cleanName.toLowerCase()}`;
+        const nameKey = `name:${cleanName.toLowerCase()}`;
+        if (seen.has(key) || seen.has(nameKey)) return;
+        seen.add(key);
+        seen.add(nameKey);
+        rows.push({ name: cleanName, badge, tone });
+    };
+
+    const leadName = booking.lead_technician_name || booking.assigned_tech_name;
+    if (leadName) {
+        pushUnique(leadName, "Lead", "lead", booking.lead_technician_id || booking.assigned_tech_id);
+    }
+    if (booking.assistant_technician_name) {
+        pushUnique(booking.assistant_technician_name, "Assistant", "assistant", booking.assistant_technician_id);
+    }
+
+    if (Array.isArray(booking.assigned_technicians)) {
+        booking.assigned_technicians.forEach((t) => {
+            pushUnique(t.full_name || t.name, t.team_name || "Technician", "extra", t.user_id);
+        });
+    }
+    if (Array.isArray(booking.additional_teams)) {
+        booking.additional_teams.forEach((tm) => {
+            if (Array.isArray(tm.members)) {
+                tm.members.forEach((m) => {
+                    pushUnique(m.full_name || m.name, tm.team_name || "Technician", "extra", m.user_id);
+                });
+            }
+        });
+    }
+    if (Array.isArray(booking.additional_technicians)) {
+        booking.additional_technicians.forEach((t) => {
+            pushUnique(t.full_name || t.name, t.team_name || "Technician", "extra", t.user_id);
+        });
+    }
+
+    return rows;
+};
+
 function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMeta = null, defaultTab = "All" }) {
     const { auth } = usePage().props;
     const currentUser = auth?.user;
@@ -198,6 +245,8 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
         ocular_personnel_ids: [],
         manager_note: "",
     });
+    const [techSearchQuery, setTechSearchQuery] = useState("");
+    const [showSupportTechPicker, setShowSupportTechPicker] = useState(false);
     const [receiptLightbox, setReceiptLightbox] = useState(null);
     const [completionForm, setCompletionForm] = useState({
         requested_by_name: "",
@@ -383,13 +432,19 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
         const forceIndividual = isDateDisbanded || isSelfOdd || Boolean(booking.temp_team_disband);
 
         setApproveModal({ ...booking, is_ocular_inspection: isOcular });
+        setTechSearchQuery("");
+        setShowSupportTechPicker(existingAdditionalTechIds.length > 0);
+        const defaultToTeamMode =
+            !forceIndividual &&
+            teams.length > 0 &&
+            (Boolean(booking.assigned_team_id) || (!booking.lead_technician_id && !booking.assigned_tech_id));
         setAssignment({
             booking_status: isOcular
                 ? (booking.booking_status === "Reschedule Notice" ? "Reschedule Notice" : "Approved")
                 : (["Payment Incomplete", "Reschedule Notice"].includes(booking.booking_status)
                     ? booking.booking_status
                     : "Approved"),
-            assign_mode: !forceIndividual && booking.assigned_team_id ? "team" : "individual",
+            assign_mode: defaultToTeamMode ? "team" : "individual",
             assigned_team_id: !forceIndividual && booking.assigned_team_id ? String(booking.assigned_team_id) : "",
             lead_technician_id: booking.lead_technician_id
                 ? String(booking.lead_technician_id)
@@ -1099,38 +1154,43 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                         })}
                                                     </div>
                                                 ) : booking.lead_technician_name || booking.assigned_tech_name ? (
-                                                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                                                        <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, color: "#0E1A33" }}>
-                                                            <UserIcon size={12} color="#2563EB" />
-                                                            <span>{booking.lead_technician_name || booking.assigned_tech_name}</span>
-                                                            <span style={{ fontSize: 9, fontWeight: 800, background: "#EFF6FF", color: "#1D4ED8", padding: "1px 5px", borderRadius: 4, textTransform: "uppercase" }}>
-                                                                Lead
-                                                            </span>
-                                                        </div>
-                                                         {booking.assistant_technician_name && (
-                                                            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#475569", fontWeight: 600 }}>
-                                                                <UserIcon size={12} color="#64748B" />
-                                                                <span>{booking.assistant_technician_name}</span>
-                                                                <span style={{ fontSize: 9, fontWeight: 800, background: "#F1F5F9", color: "#64748B", padding: "1px 5px", borderRadius: 4, textTransform: "uppercase" }}>
-                                                                    Assistant
-                                                                </span>
-                                                            </div>
-                                                        )}
-                                                        {Array.isArray(booking.additional_teams) && booking.additional_teams.length > 0 && (
-                                                            <div style={{ fontSize: 10.5, color: "#2563EB", fontWeight: 600 }}>
-                                                                +{booking.additional_teams.map((t) => t.team_name).join(", ")}
-                                                            </div>
-                                                        )}
-                                                        {Array.isArray(booking.additional_technicians) && booking.additional_technicians.length > 0 && (
-                                                            <div style={{ fontSize: 10.5, color: "#475569", fontWeight: 600 }}>
-                                                                +{booking.additional_technicians.length} tech{booking.additional_technicians.length > 1 ? "s" : ""} ({booking.additional_technicians.map((t) => t.full_name).join(", ")})
-                                                            </div>
-                                                        )}
-                                                        {Number(booking.slots_consumed || 1) > 1 && (
-                                                            <span style={{ alignSelf: "flex-start", fontSize: 9.5, fontWeight: 700, background: "#EFF6FF", color: "#1D4ED8", padding: "1px 6px", borderRadius: 4 }}>
-                                                                {booking.slots_consumed} slots
-                                                            </span>
-                                                        )}
+                                                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                                        {buildAssignedTechRows(booking).map((tech, idx) => {
+                                                            const isLead = tech.tone === "lead";
+                                                            const isAsst = tech.tone === "assistant";
+                                                            return (
+                                                                <div
+                                                                    key={`${tech.name}-${idx}`}
+                                                                    style={{
+                                                                        display: "flex",
+                                                                        alignItems: "center",
+                                                                        gap: 6,
+                                                                        fontSize: 12,
+                                                                        fontWeight: 600,
+                                                                        color: isLead ? "#1E40AF" : isAsst ? "#065F46" : "#334155",
+                                                                        whiteSpace: "nowrap",
+                                                                    }}
+                                                                >
+                                                                    <UserIcon
+                                                                        size={13}
+                                                                        color={isLead ? "#2563EB" : isAsst ? "#059669" : "#64748B"}
+                                                                    />
+                                                                    <span>{tech.name}</span>
+                                                                    <span
+                                                                        style={{
+                                                                            fontSize: 10,
+                                                                            fontWeight: 700,
+                                                                            background: isLead ? "#DBEAFE" : isAsst ? "#D1FAE5" : "#F1F5F9",
+                                                                            color: isLead ? "#1D4ED8" : isAsst ? "#047857" : "#475569",
+                                                                            padding: "1px 6px",
+                                                                            borderRadius: 5,
+                                                                        }}
+                                                                    >
+                                                                        {tech.badge}
+                                                                    </span>
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
                                                 ) : booking.booking_status === "Cancelled" ? (
                                                     <span style={{ color: "#64748B", fontWeight: 600, fontSize: 11, background: "#F1F5F9", padding: "2px 8px", borderRadius: 6 }}>
@@ -1140,11 +1200,6 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     <span style={{ color: "#D97706", fontWeight: 600, fontSize: 11, background: "#FEF3C7", padding: "2px 8px", borderRadius: 6 }}>
                                                         Awaiting Assignment
                                                     </span>
-                                                )}
-                                                {booking.assigned_by_name && (
-                                                    <div style={{ fontSize: 10, color: "#94A3B8", marginTop: 4 }}>
-                                                        assigned by {booking.assigned_by_name}
-                                                    </div>
                                                 )}
                                             </td>
                                             <td style={{ padding: "10px 12px" }}>
@@ -1220,13 +1275,23 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             </td>
                                             {tab !== "Pending" && (
                                                 <td style={{ padding: "10px 12px" }}>
-                                                    <StatusBadge
-                                                        status={
-                                                            booking.is_ocular_inspection || booking.is_free_booking
-                                                                ? "Free"
-                                                                : booking.payment_status
-                                                        }
-                                                    />
+                                                    <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                                                        <StatusBadge
+                                                            status={
+                                                                booking.is_ocular_inspection || booking.is_free_booking
+                                                                    ? "Free"
+                                                                    : booking.payment_status
+                                                            }
+                                                        />
+                                                        {(booking.turnover_submitted_by_name || turnover?.collected_by_tech_name) && (
+                                                            <span style={{ fontSize: 10.5, color: "#475569", fontWeight: 600, lineHeight: 1.25 }}>
+                                                                Turnover by{" "}
+                                                                <strong style={{ color: "#1E2F5F" }}>
+                                                                    {booking.turnover_submitted_by_name || turnover?.collected_by_tech_name}
+                                                                </strong>
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                             )}
                                             <td
@@ -1676,6 +1741,282 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     return memberIds.some((mid) => pickedElsewhere.has(mid));
                 };
 
+                const extractTeamPair = (team) => {
+                    if (!team || !Array.isArray(team.members)) {
+                        return { leadId: "", asstId: "" };
+                    }
+                    const leadId = team.leader_id
+                        ? String(team.leader_id)
+                        : (team.members[0] ? String(team.members[0].user_id) : "");
+                    const second = team.members.find((m) => String(m.user_id) !== leadId);
+                    const asstId = second ? String(second.user_id) : "";
+                    return { leadId, asstId };
+                };
+
+                const techToTeamName = new Map();
+                teams.forEach((tm) => {
+                    if (Array.isArray(tm.members)) {
+                        tm.members.forEach((m) => {
+                            if (m?.user_id && !techToTeamName.has(Number(m.user_id))) {
+                                techToTeamName.set(Number(m.user_id), tm.team_name);
+                            }
+                        });
+                    }
+                });
+
+                const handleToggleTeamCard = (tm) => {
+                    const tidStr = String(tm.team_id);
+                    setAssignment((prev) => {
+                        const prevPrimary = String(prev.assigned_team_id || "");
+                        const prevExtras = (prev.additional_team_ids || []).map(String).filter(Boolean);
+
+                        // Unselect primary team -> promote first extra team if present
+                        if (prevPrimary === tidStr) {
+                            if (prevExtras.length > 0) {
+                                const [promotedId, ...restExtras] = prevExtras;
+                                const promotedTeam = teams.find((t) => String(t.team_id) === promotedId);
+                                const pair = extractTeamPair(promotedTeam);
+                                return {
+                                    ...prev,
+                                    assigned_team_id: promotedId,
+                                    lead_technician_id: pair.leadId,
+                                    assistant_technician_id: pair.asstId,
+                                    additional_team_ids: restExtras,
+                                };
+                            }
+                            return {
+                                ...prev,
+                                assigned_team_id: "",
+                                lead_technician_id: "",
+                                assistant_technician_id: "",
+                                additional_team_ids: [],
+                            };
+                        }
+
+                        // Unselect extra team
+                        if (prevExtras.includes(tidStr)) {
+                            return {
+                                ...prev,
+                                additional_team_ids: prevExtras.filter((id) => id !== tidStr),
+                            };
+                        }
+
+                        // Select as primary team if none selected yet
+                        if (!prevPrimary) {
+                            const pair = extractTeamPair(tm);
+                            return {
+                                ...prev,
+                                assign_mode: "team",
+                                assigned_team_id: tidStr,
+                                lead_technician_id: pair.leadId,
+                                assistant_technician_id: pair.asstId,
+                            };
+                        }
+
+                        // Otherwise add as additional team if slot permits
+                        if (!canAddAnotherTeam) return prev;
+                        return {
+                            ...prev,
+                            assign_mode: "team",
+                            additional_team_ids: [...prevExtras, tidStr],
+                        };
+                    });
+                };
+
+                const handleToggleTechnicianCard = (tech) => {
+                    const uidStr = String(tech.user_id);
+                    setAssignment((prev) => {
+                        const lead = String(prev.lead_technician_id || "");
+                        const asst = String(prev.assistant_technician_id || "");
+                        const extras = (prev.additional_technician_ids || []).map(String).filter(Boolean);
+
+                        // Remove if currently Lead
+                        if (lead === uidStr) {
+                            const nextLead = asst || extras[0] || "";
+                            const nextAsst = asst ? (extras[0] || "") : (extras[1] || "");
+                            const nextExtras = asst ? extras.slice(1) : extras.slice(2);
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                lead_technician_id: nextLead,
+                                assistant_technician_id: nextAsst,
+                                additional_technician_ids: nextExtras,
+                            };
+                        }
+
+                        // Remove if currently Assistant
+                        if (asst === uidStr) {
+                            const [promoted, ...restExtras] = extras;
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                assistant_technician_id: promoted || "",
+                                additional_technician_ids: restExtras,
+                            };
+                        }
+
+                        // Remove if currently Extra
+                        if (extras.includes(uidStr)) {
+                            const nextExtras = extras.filter((id) => id !== uidStr);
+                            const willBeOdd = nextExtras.length % 2 === 1;
+                            return {
+                                ...prev,
+                                assign_mode: willBeOdd ? "individual" : prev.assign_mode,
+                                assigned_team_id: willBeOdd ? "" : prev.assigned_team_id,
+                                additional_team_ids: willBeOdd ? [] : prev.additional_team_ids,
+                                additional_technician_ids: nextExtras,
+                            };
+                        }
+
+                        // Add to first open primary role (Lead -> Assistant)
+                        if (!lead) {
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                lead_technician_id: uidStr,
+                            };
+                        }
+                        if (!asst) {
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                assistant_technician_id: uidStr,
+                            };
+                        }
+
+                        // Add as Extra technician (enforcing odd-tech disband rule)
+                        if (!canAddAnotherTechnician) return prev;
+                        const nextExtras = [...extras, uidStr];
+                        const willBeOdd = nextExtras.length % 2 === 1;
+                        if (willBeOdd) {
+                            const flattenedFromTeams = [];
+                            (prev.additional_team_ids || []).forEach((tid) => {
+                                const tm = teams.find((t) => String(t.team_id) === String(tid));
+                                if (tm && Array.isArray(tm.members)) {
+                                    tm.members.forEach((m) => {
+                                        const sid = String(m.user_id);
+                                        if (
+                                            sid !== lead &&
+                                            sid !== asst &&
+                                            !nextExtras.includes(sid) &&
+                                            !flattenedFromTeams.includes(sid)
+                                        ) {
+                                            flattenedFromTeams.push(sid);
+                                        }
+                                    });
+                                }
+                            });
+                            return {
+                                ...prev,
+                                assign_mode: "individual",
+                                assigned_team_id: "",
+                                additional_team_ids: [],
+                                additional_technician_ids: [...flattenedFromTeams, ...nextExtras],
+                            };
+                        }
+
+                        return {
+                            ...prev,
+                            additional_technician_ids: nextExtras,
+                        };
+                    });
+                };
+
+                const handleSwitchToCustomGroup = () => {
+                    setAssignment((prev) => {
+                        const lead = String(prev.lead_technician_id || "");
+                        const asst = String(prev.assistant_technician_id || "");
+                        const extras = (prev.additional_technician_ids || []).map(String).filter(Boolean);
+                        const flattened = [...extras];
+                        (prev.additional_team_ids || []).forEach((tid) => {
+                            const tm = teams.find((t) => String(t.team_id) === String(tid));
+                            if (tm && Array.isArray(tm.members)) {
+                                tm.members.forEach((m) => {
+                                    const sid = String(m.user_id);
+                                    if (sid !== lead && sid !== asst && !flattened.includes(sid)) {
+                                        flattened.push(sid);
+                                    }
+                                });
+                            }
+                        });
+                        return {
+                            ...prev,
+                            assign_mode: "individual",
+                            assigned_team_id: "",
+                            additional_team_ids: [],
+                            additional_technician_ids: flattened,
+                        };
+                    });
+                };
+
+                const handleSwitchToTeamsMode = () => {
+                    if (isTeamsDisbandedForDate) return;
+                    setAssignment((prev) => {
+                        if (prev.assigned_team_id) {
+                            return { ...prev, assign_mode: "team" };
+                        }
+                        // Try matching currently selected Lead + Assistant to an existing team
+                        const matchedTeam = teams.find((tm) => {
+                            const memberIds = Array.isArray(tm.members)
+                                ? tm.members.map((m) => String(m.user_id))
+                                : [];
+                            return (
+                                prev.lead_technician_id &&
+                                prev.assistant_technician_id &&
+                                memberIds.includes(String(prev.lead_technician_id)) &&
+                                memberIds.includes(String(prev.assistant_technician_id))
+                            );
+                        });
+                        if (matchedTeam) {
+                            return {
+                                ...prev,
+                                assign_mode: "team",
+                                assigned_team_id: String(matchedTeam.team_id),
+                            };
+                        }
+                        return {
+                            ...prev,
+                            assign_mode: "team",
+                            assigned_team_id: "",
+                            lead_technician_id: "",
+                            assistant_technician_id: "",
+                            additional_team_ids: [],
+                            additional_technician_ids: [],
+                        };
+                    });
+                };
+
+                const handleClearRoster = () => {
+                    setAssignment((prev) => ({
+                        ...prev,
+                        assigned_team_id: "",
+                        lead_technician_id: "",
+                        assistant_technician_id: "",
+                        additional_team_ids: [],
+                        additional_technician_ids: [],
+                    }));
+                };
+
+                const filteredTechPickerList = technicians.filter((tech) => {
+                    const q = techSearchQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    const tName = (techToTeamName.get(Number(tech.user_id)) || "").toLowerCase();
+                    return (
+                        String(tech.full_name || "").toLowerCase().includes(q) ||
+                        tName.includes(q)
+                    );
+                });
+
+                const availableSupportTechs = technicians.filter((tech) => {
+                    const uid = Number(tech.user_id);
+                    if (currentSelectedTechIds.includes(uid)) return false;
+                    return getTechDailyCount(uid) < MAX_JOBS_PER_TEAM_PER_DAY;
+                });
+
                 return (
                     <Modal
                         open={!!approveModal}
@@ -2011,469 +2352,513 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                 </div>
                             )}
 
-                            {/* IF STATUS == APPROVED: Show Technician / Formed Team Assignment Fields */}
+                            {/* IF STATUS == APPROVED: Organized Team / Technician Group Selector */}
                             {isApproveSelected && !isOcularModal && (
-                                <>
-                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, background: "#F1F5F9", padding: "8px 12px", borderRadius: 10 }}>
-                                        <div>
-                                            <span style={{ fontSize: 11, fontWeight: 700, color: "#334155", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                                <span>
-                                                    Assign Technicians • {otherSlotsUsed}/{MAX_DAILY_SLOTS} slots booked on {modalDateYmd || "date"}
-                                                </span>
-                                                {currentBookingSlots > 1 && (
-                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#DBEAFE", color: "#1D4ED8", padding: "1px 6px", borderRadius: 999 }}>
-                                                        Uses {currentBookingSlots} slots
-                                                    </span>
-                                                )}
-                                            </span>
-                                            {isModalDateSunday && (
-                                                <span style={{ fontSize: 10, fontWeight: 700, color: "#DC2626" }}>
-                                                    ⚠ Sunday is a rest day. Please send a Reschedule Notice.
-                                                </span>
-                                            )}
-                                            {!isModalDateSunday && isDateSlotsFull && (
-                                                <span style={{ fontSize: 10, fontWeight: 700, color: "#DC2626" }}>
-                                                    ⚠ Exceeds {MAX_DAILY_SLOTS} daily slots on {modalDateYmd} ({projectedSlotsOnDate}/{MAX_DAILY_SLOTS}).
-                                                </span>
-                                            )}
-                                        </div>
-                                        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                                    {/* Top Bar: Mode Switcher + Daily Slot Meter */}
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            justifyContent: "space-between",
+                                            gap: 8,
+                                            flexWrap: "wrap",
+                                            background: "#F8FAFC",
+                                            border: "1px solid #E2E8F0",
+                                            padding: "8px 10px",
+                                            borderRadius: 10,
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                display: "inline-flex",
+                                                background: "#E2E8F0",
+                                                padding: 3,
+                                                borderRadius: 8,
+                                                gap: 2,
+                                            }}
+                                        >
                                             <button
                                                 type="button"
-                                                onClick={() => setAssignment(prev => ({ ...prev, assign_mode: "individual", assigned_team_id: "" }))}
+                                                disabled={isTeamsDisbandedForDate || teams.length === 0}
+                                                title={
+                                                    isTeamsDisbandedForDate
+                                                        ? `Teams disbanded on ${modalDateYmd}`
+                                                        : "Assign one or more formed teams"
+                                                }
+                                                onClick={handleSwitchToTeamsMode}
                                                 style={{
-                                                    padding: "5px 10px",
-                                                    borderRadius: 8,
-                                                    fontSize: 11,
+                                                    padding: "5px 11px",
+                                                    borderRadius: 6,
+                                                    fontSize: 11.5,
                                                     fontWeight: 700,
                                                     border: "none",
-                                                    cursor: "pointer",
-                                                    background: effectiveAssignMode === "individual" ? "#2563EB" : "#FFFFFF",
-                                                    color: effectiveAssignMode === "individual" ? "#FFFFFF" : "#475569",
-                                                }}
-                                            >
-                                                Pair Technicians
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={isTeamsDisbandedForDate}
-                                                title={isTeamsDisbandedForDate ? `Teams are temporarily disbanded on ${modalDateYmd}` : "Select from formed teams"}
-                                                onClick={() => {
-                                                    if (isTeamsDisbandedForDate) return;
-                                                    setAssignment(prev => ({ ...prev, assign_mode: "team" }));
-                                                }}
-                                                style={{
-                                                    padding: "5px 10px",
-                                                    borderRadius: 8,
-                                                    fontSize: 11,
-                                                    fontWeight: 700,
-                                                    border: "none",
-                                                    cursor: isTeamsDisbandedForDate ? "not-allowed" : "pointer",
-                                                    opacity: isTeamsDisbandedForDate ? 0.55 : 1,
-                                                    background: effectiveAssignMode === "team" ? "#2563EB" : "#FFFFFF",
+                                                    cursor: isTeamsDisbandedForDate || teams.length === 0 ? "not-allowed" : "pointer",
+                                                    opacity: isTeamsDisbandedForDate || teams.length === 0 ? 0.5 : 1,
+                                                    background: effectiveAssignMode === "team" ? "#2563EB" : "transparent",
                                                     color: effectiveAssignMode === "team" ? "#FFFFFF" : "#475569",
+                                                    transition: "all 0.12s ease",
                                                 }}
                                             >
                                                 {isTeamsDisbandedForDate ? "Teams (Disbanded)" : `Teams (${teams.length})`}
                                             </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleSwitchToCustomGroup}
+                                                style={{
+                                                    padding: "5px 11px",
+                                                    borderRadius: 6,
+                                                    fontSize: 11.5,
+                                                    fontWeight: 700,
+                                                    border: "none",
+                                                    cursor: "pointer",
+                                                    background: effectiveAssignMode === "individual" ? "#2563EB" : "transparent",
+                                                    color: effectiveAssignMode === "individual" ? "#FFFFFF" : "#475569",
+                                                    transition: "all 0.12s ease",
+                                                }}
+                                            >
+                                                Custom Group
+                                            </button>
+                                        </div>
+
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                            <span
+                                                style={{
+                                                    fontSize: 11,
+                                                    fontWeight: 700,
+                                                    color: isDateSlotsFull || isModalDateSunday ? "#DC2626" : "#475569",
+                                                    background: isDateSlotsFull || isModalDateSunday ? "#FEF2F2" : "#FFFFFF",
+                                                    border: `1px solid ${isDateSlotsFull || isModalDateSunday ? "#FECACA" : "#E2E8F0"}`,
+                                                    padding: "3px 8px",
+                                                    borderRadius: 999,
+                                                }}
+                                            >
+                                                {otherSlotsUsed}/{MAX_DAILY_SLOTS} booked
+                                            </span>
+                                            {currentBookingSlots > 1 && (
+                                                <span
+                                                    style={{
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                        background: "#DBEAFE",
+                                                        color: "#1D4ED8",
+                                                        padding: "3px 8px",
+                                                        borderRadius: 999,
+                                                    }}
+                                                >
+                                                    +{currentBookingSlots} slots
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
 
                                     {isTeamsDisbandedForDate && (
-                                        <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 9, padding: "8px 11px", fontSize: 11, color: "#92400E", fontWeight: 600 }}>
-                                            Teams temporarily disbanded on {modalDateYmd} — assign available technicians individually.
+                                        <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 9, padding: "7px 10px", fontSize: 11, color: "#92400E", fontWeight: 600 }}>
+                                            Teams disbanded on {modalDateYmd} — pick technicians individually below.
                                         </div>
                                     )}
 
+                                    {/* MODE A: ONE-CLICK TEAM CARD GRID */}
                                     {effectiveAssignMode === "team" && (
-                                        <div>
-                                            <label className="section-label" style={{ marginBottom: 4, display: "block", fontWeight: 700, color: "#1E2F5F", fontSize: 11 }}>
-                                                Select Team
-                                            </label>
-                                            <select
-                                                className="input-field"
-                                                value={assignment.assigned_team_id}
-                                                onChange={(e) => {
-                                                    const tId = e.target.value;
-                                                    const foundTeam = teams.find(t => String(t.team_id) === String(tId));
-                                                    let leadId = "";
-                                                    let asstId = "";
-                                                    if (foundTeam && Array.isArray(foundTeam.members)) {
-                                                        leadId = foundTeam.leader_id
-                                                            ? String(foundTeam.leader_id)
-                                                            : (foundTeam.members[0] ? String(foundTeam.members[0].user_id) : "");
-                                                        const second = foundTeam.members.find(m => String(m.user_id) !== leadId);
-                                                        asstId = second ? String(second.user_id) : "";
-                                                    }
-                                                    setAssignment(prev => ({
-                                                        ...prev,
-                                                        assigned_team_id: tId,
-                                                        lead_technician_id: leadId || prev.lead_technician_id,
-                                                        assistant_technician_id: asstId || prev.assistant_technician_id,
-                                                    }));
-                                                }}
-                                                style={{ width: "100%", padding: "8px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12 }}
-                                            >
-                                                <option value="">-- Choose Team --</option>
+                                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                                <span style={{ fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                                                    Select Team(s)
+                                                </span>
+                                                <span style={{ fontSize: 11, color: "#64748B" }}>
+                                                    Click to add or remove
+                                                </span>
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(235px, 1fr))", gap: 8, maxHeight: 230, overflowY: "auto", padding: 1 }}>
                                                 {teams.map((tm) => {
-                                                    const teamCount = getTeamDailyCount(tm);
-                                                    const teamFull = teamCount >= MAX_JOBS_PER_TEAM_PER_DAY;
-                                                    const isAlreadyExtra = selectedAdditionalTeamIds.includes(Number(tm.team_id));
-                                                    const memberOverlap = isTeamMemberAlreadyPickedInOtherSlot(tm, -1, true);
-                                                    const disabled = teamFull || isAlreadyExtra || memberOverlap;
+                                                    const tidStr = String(tm.team_id);
+                                                    const isPrimary = String(assignment.assigned_team_id) === tidStr;
+                                                    const isExtra = selectedAdditionalTeamIds.includes(Number(tm.team_id));
+                                                    const isSelected = isPrimary || isExtra;
+                                                    const teamFull = getTeamDailyCount(tm) >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                    const memberOverlap = !isSelected && isTeamMemberAlreadyPickedInOtherSlot(tm, -1, false);
+                                                    const slotBlocked = !isSelected && Boolean(assignment.assigned_team_id) && !canAddAnotherTeam;
+                                                    const disabled = !isSelected && (teamFull || memberOverlap || slotBlocked || isModalDateSunday);
+
+                                                    const members = Array.isArray(tm.members) ? tm.members : [];
+                                                    const memberNames = members
+                                                        .map((m) => m.full_name || m.name)
+                                                        .filter(Boolean);
+
                                                     return (
-                                                        <option key={tm.team_id} value={tm.team_id} disabled={disabled}>
-                                                            {tm.team_name} — Lead: {tm.leader_name}{teamFull ? " (Booked)" : (isAlreadyExtra || memberOverlap) ? " (Selected)" : ""}
-                                                        </option>
-                                                    );
-                                                })}
-                                            </select>
-                                        </div>
-                                    )}
-
-                                    {/* Primary Technician Selection Controls */}
-                                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                                        {/* Lead Technician */}
-                                        <div>
-                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-                                                <label className="section-label" style={{ margin: 0, fontWeight: 700, color: "#1E2F5F", fontSize: 11 }}>
-                                                    Lead Technician
-                                                </label>
-                                                <span style={{ fontSize: 10, fontWeight: 600, color: "#2563EB", background: "#EFF6FF", padding: "1px 5px", borderRadius: 4 }}>
-                                                    Lead
-                                                </span>
-                                            </div>
-                                            <select
-                                                className="input-field"
-                                                value={assignment.lead_technician_id}
-                                                onChange={(event) =>
-                                                    setAssignment((prev) => ({
-                                                        ...prev,
-                                                        assign_mode: prev.assigned_team_id ? "individual" : prev.assign_mode,
-                                                        assigned_team_id: "",
-                                                        lead_technician_id: event.target.value,
-                                                    }))
-                                                }
-                                                style={{ width: "100%", padding: "8px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12 }}
-                                            >
-                                                <option value="">Select Technician</option>
-                                                {technicians
-                                                    .filter((technician) => {
-                                                        const uid = Number(technician.user_id);
-                                                        if (String(uid) === String(assignment.lead_technician_id)) return true;
-                                                        if (assignment.assistant_technician_id && uid === Number(assignment.assistant_technician_id)) return false;
-                                                        if (selectedAdditionalTechIds.includes(uid) || additionalTeamMemberIds.includes(uid)) return false;
-                                                        return true;
-                                                    })
-                                                    .map((technician) => {
-                                                        const countToday = getTechDailyCount(technician.user_id);
-                                                        const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
-                                                        return (
-                                                            <option
-                                                                key={technician.user_id}
-                                                                value={technician.user_id}
-                                                                disabled={isFull}
-                                                            >
-                                                                {technician.full_name}{isFull ? " — Booked" : ""}
-                                                            </option>
-                                                        );
-                                                    })}
-                                            </select>
-                                        </div>
-
-                                        {/* Assistant Technician */}
-                                        <div>
-                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-                                                <label className="section-label" style={{ margin: 0, fontWeight: 700, color: "#1E2F5F", fontSize: 11 }}>
-                                                    Assistant Technician
-                                                </label>
-                                                <span style={{ fontSize: 10, fontWeight: 600, color: "#64748B", background: "#F1F5F9", padding: "1px 5px", borderRadius: 4 }}>
-                                                    Partner
-                                                </span>
-                                            </div>
-                                            <select
-                                                className="input-field"
-                                                value={assignment.assistant_technician_id}
-                                                onChange={(event) =>
-                                                    setAssignment((prev) => ({
-                                                        ...prev,
-                                                        assign_mode: prev.assigned_team_id ? "individual" : prev.assign_mode,
-                                                        assigned_team_id: "",
-                                                        assistant_technician_id: event.target.value,
-                                                    }))
-                                                }
-                                                style={{ width: "100%", padding: "8px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12 }}
-                                            >
-                                                <option value="">Select Technician</option>
-                                                {technicians
-                                                    .filter((technician) => {
-                                                        const uid = Number(technician.user_id);
-                                                        if (String(uid) === String(assignment.assistant_technician_id)) return true;
-                                                        if (assignment.lead_technician_id && uid === Number(assignment.lead_technician_id)) return false;
-                                                        if (selectedAdditionalTechIds.includes(uid) || additionalTeamMemberIds.includes(uid)) return false;
-                                                        return true;
-                                                    })
-                                                    .map((technician) => {
-                                                        const countToday = getTechDailyCount(technician.user_id);
-                                                        const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
-                                                        return (
-                                                            <option
-                                                                key={technician.user_id}
-                                                                value={technician.user_id}
-                                                                disabled={isFull}
-                                                            >
-                                                                {technician.full_name}{isFull ? " — Booked" : ""}
-                                                            </option>
-                                                        );
-                                                    })}
-                                            </select>
-                                        </div>
-                                    </div>
-
-                                    {/* Additional Manpower Action Bar */}
-                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                            <button
-                                                type="button"
-                                                disabled={!canAddAnotherTechnician}
-                                                onClick={handleAddExtraTechnician}
-                                                style={{
-                                                    padding: "5px 10px",
-                                                    borderRadius: 8,
-                                                    border: "1px solid #CBD5E1",
-                                                    background: "#FFFFFF",
-                                                    color: canAddAnotherTechnician ? "#1E2F5F" : "#94A3B8",
-                                                    fontSize: 11,
-                                                    fontWeight: 700,
-                                                    cursor: canAddAnotherTechnician ? "pointer" : "not-allowed",
-                                                    opacity: canAddAnotherTechnician ? 1 : 0.6,
-                                                }}
-                                            >
-                                                + Technician
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={!canAddAnotherTeam}
-                                                title={isTeamsDisbandedForDate ? `Teams disbanded on ${modalDateYmd}` : "Add another team (+1 slot)"}
-                                                onClick={handleAddExtraTeam}
-                                                style={{
-                                                    padding: "5px 10px",
-                                                    borderRadius: 8,
-                                                    border: "1px solid #BFDBFE",
-                                                    background: canAddAnotherTeam ? "#EFF6FF" : "#F8FAFC",
-                                                    color: canAddAnotherTeam ? "#1D4ED8" : "#94A3B8",
-                                                    fontSize: 11,
-                                                    fontWeight: 700,
-                                                    cursor: canAddAnotherTeam ? "pointer" : "not-allowed",
-                                                    opacity: canAddAnotherTeam ? 1 : 0.6,
-                                                }}
-                                            >
-                                                + Team (+1 slot)
-                                            </button>
-                                        </div>
-                                        {(assignment.lead_technician_id || assignment.assistant_technician_id) && (
-                                            <button
-                                                type="button"
-                                                onClick={handleSwapRoles}
-                                                style={{
-                                                    border: "none",
-                                                    background: "transparent",
-                                                    color: "#2563EB",
-                                                    fontSize: 11,
-                                                    fontWeight: 600,
-                                                    cursor: "pointer",
-                                                    display: "inline-flex",
-                                                    alignItems: "center",
-                                                    gap: 4,
-                                                }}
-                                            >
-                                                <span>⇄</span> Swap Roles
-                                            </button>
-                                        )}
-                                    </div>
-
-                                    {/* Additional Teams & Technicians List */}
-                                    {(rawAdditionalTeamRows.length > 0 || rawAdditionalTechRows.length > 0) && (
-                                        <div
-                                            style={{
-                                                background: "#F8FAFC",
-                                                border: "1px solid #E2E8F0",
-                                                borderRadius: 10,
-                                                padding: 10,
-                                                display: "flex",
-                                                flexDirection: "column",
-                                                gap: 8,
-                                            }}
-                                        >
-                                            {!isTeamsDisbandedForDate &&
-                                                rawAdditionalTeamRows.map((teamIdVal, idx) => (
-                                                    <div key={`extra-team-${idx}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                                        <select
-                                                            className="input-field"
-                                                            value={teamIdVal}
-                                                            onChange={(e) => handleAdditionalTeamChange(idx, e.target.value)}
-                                                            style={{ flex: 1, padding: "7px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12, background: "#FFFFFF" }}
-                                                        >
-                                                            <option value="">Select Additional Team #{idx + 1}</option>
-                                                            {teams.map((tm) => {
-                                                                const tidStr = String(tm.team_id);
-                                                                const isCurrentVal = tidStr === String(teamIdVal);
-                                                                const teamCount = getTeamDailyCount(tm);
-                                                                const teamFull = teamCount >= MAX_JOBS_PER_TEAM_PER_DAY;
-                                                                const isPrimary = String(assignment.assigned_team_id) === tidStr;
-                                                                const isOtherExtra = rawAdditionalTeamRows.some((v, i) => i !== idx && String(v) === tidStr);
-                                                                const memberOverlap = !isCurrentVal && isTeamMemberAlreadyPickedInOtherSlot(tm, idx, false);
-                                                                const disabled = !isCurrentVal && (teamFull || isPrimary || isOtherExtra || memberOverlap);
-                                                                return (
-                                                                    <option key={tm.team_id} value={tm.team_id} disabled={disabled}>
-                                                                        {tm.team_name} — Lead: {tm.leader_name}{teamFull ? " (Booked)" : (isPrimary || isOtherExtra || memberOverlap) ? " (Selected)" : ""}
-                                                                    </option>
-                                                                );
-                                                            })}
-                                                        </select>
-                                                        <span style={{ fontSize: 10, fontWeight: 700, color: "#1D4ED8", background: "#DBEAFE", padding: "3px 7px", borderRadius: 6, whiteSpace: "nowrap" }}>
-                                                            +1 slot
-                                                        </span>
                                                         <button
+                                                            key={tm.team_id}
                                                             type="button"
-                                                            onClick={() => handleRemoveAdditionalTeam(idx)}
-                                                            title="Remove team"
+                                                            disabled={disabled}
+                                                            onClick={() => handleToggleTeamCard(tm)}
                                                             style={{
-                                                                border: "1px solid #E2E8F0",
-                                                                background: "#FFFFFF",
-                                                                color: "#64748B",
-                                                                width: 28,
-                                                                height: 28,
-                                                                borderRadius: 7,
-                                                                cursor: "pointer",
-                                                                fontWeight: 700,
-                                                                fontSize: 13,
-                                                                flexShrink: 0,
+                                                                textAlign: "left",
+                                                                padding: "9px 11px",
+                                                                borderRadius: 10,
+                                                                border: isPrimary
+                                                                    ? "1.5px solid #2563EB"
+                                                                    : isExtra
+                                                                    ? "1.5px solid #6366F1"
+                                                                    : "1px solid #E2E8F0",
+                                                                background: isPrimary
+                                                                    ? "#EFF6FF"
+                                                                    : isExtra
+                                                                    ? "#EEF2FF"
+                                                                    : disabled
+                                                                    ? "#F8FAFC"
+                                                                    : "#FFFFFF",
+                                                                opacity: disabled ? 0.55 : 1,
+                                                                cursor: disabled ? "not-allowed" : "pointer",
+                                                                display: "flex",
+                                                                flexDirection: "column",
+                                                                gap: 5,
+                                                                transition: "all 0.12s ease",
                                                             }}
                                                         >
-                                                            ×
+                                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                                                                <span style={{ fontSize: 12.5, fontWeight: 800, color: isSelected ? "#10213F" : "#1E293B" }}>
+                                                                    {tm.team_name}
+                                                                </span>
+                                                                {isPrimary ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#2563EB", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        ✓ Primary
+                                                                    </span>
+                                                                ) : isExtra ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#4F46E5", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        ✓ +1 Slot
+                                                                    </span>
+                                                                ) : teamFull ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#FEE2E2", color: "#B91C1C", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        Booked
+                                                                    </span>
+                                                                ) : memberOverlap ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, background: "#F1F5F9", color: "#64748B", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        In Roster
+                                                                    </span>
+                                                                ) : slotBlocked ? (
+                                                                    <span style={{ fontSize: 10, fontWeight: 600, background: "#F1F5F9", color: "#64748B", padding: "1.5px 7px", borderRadius: 999 }}>
+                                                                        Slot Full
+                                                                    </span>
+                                                                ) : (
+                                                                    <span style={{ fontSize: 10, fontWeight: 700, color: "#059669", background: "#ECFDF5", border: "1px solid #A7F3D0", padding: "1px 7px", borderRadius: 999 }}>
+                                                                        Available
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div style={{ fontSize: 11, color: "#475569", lineHeight: 1.35 }}>
+                                                                {memberNames.length > 0
+                                                                    ? memberNames.join(" · ")
+                                                                    : tm.leader_name || "No members"}
+                                                            </div>
                                                         </button>
-                                                    </div>
-                                                ))}
+                                                    );
+                                                })}
+                                            </div>
 
-                                            {rawAdditionalTechRows.map((techIdVal, idx) => (
-                                                <div key={`extra-tech-${idx}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                                    <select
-                                                        className="input-field"
-                                                        value={techIdVal}
-                                                        onChange={(e) => handleAdditionalTechChange(idx, e.target.value)}
-                                                        style={{ flex: 1, padding: "7px 10px", borderRadius: 8, borderColor: "#CBD5E1", fontSize: 12, background: "#FFFFFF" }}
-                                                    >
-                                                        <option value="">Select Additional Technician #{idx + 1}</option>
-                                                        {technicians
-                                                            .filter((technician) => {
-                                                                const uid = Number(technician.user_id);
-                                                                if (String(uid) === String(techIdVal)) return true;
-                                                                if (assignment.lead_technician_id && uid === Number(assignment.lead_technician_id)) return false;
-                                                                if (assignment.assistant_technician_id && uid === Number(assignment.assistant_technician_id)) return false;
-                                                                if (additionalTeamMemberIds.includes(uid)) return false;
-                                                                if (rawAdditionalTechRows.some((v, i) => i !== idx && Number(v) === uid)) return false;
-                                                                return true;
-                                                            })
-                                                            .map((technician) => {
-                                                                const countToday = getTechDailyCount(technician.user_id);
-                                                                const isFull = countToday >= MAX_JOBS_PER_TEAM_PER_DAY;
-                                                                return (
-                                                                    <option
-                                                                        key={technician.user_id}
-                                                                        value={technician.user_id}
-                                                                        disabled={isFull}
-                                                                    >
-                                                                        {technician.full_name}{isFull ? " — Booked" : ""}
-                                                                    </option>
-                                                                );
-                                                            })}
-                                                    </select>
-                                                    <span style={{ fontSize: 10, fontWeight: 700, color: "#475569", background: "#E2E8F0", padding: "3px 7px", borderRadius: 6, whiteSpace: "nowrap" }}>
-                                                        Extra #{idx + 1}
-                                                    </span>
+                                            {/* Optional Support Technician Quick-Add */}
+                                            {assignment.assigned_team_id && availableSupportTechs.length > 0 && (
+                                                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                                                     <button
                                                         type="button"
-                                                        onClick={() => handleRemoveAdditionalTech(idx)}
-                                                        title="Remove technician"
+                                                        onClick={() => setShowSupportTechPicker((v) => !v)}
                                                         style={{
-                                                            border: "1px solid #E2E8F0",
+                                                            alignSelf: "flex-start",
+                                                            border: "1px dashed #CBD5E1",
                                                             background: "#FFFFFF",
-                                                            color: "#64748B",
-                                                            width: 28,
-                                                            height: 28,
-                                                            borderRadius: 7,
-                                                            cursor: "pointer",
+                                                            color: "#1E2F5F",
+                                                            fontSize: 11,
                                                             fontWeight: 700,
-                                                            fontSize: 13,
-                                                            flexShrink: 0,
+                                                            padding: "4px 10px",
+                                                            borderRadius: 8,
+                                                            cursor: "pointer",
                                                         }}
                                                     >
-                                                        ×
+                                                        {showSupportTechPicker ? "− Hide Individual Support" : "+ Add Support Technician"}
                                                     </button>
+
+                                                    {showSupportTechPicker && (
+                                                        <div
+                                                            style={{
+                                                                display: "flex",
+                                                                flexWrap: "wrap",
+                                                                gap: 6,
+                                                                padding: 8,
+                                                                borderRadius: 9,
+                                                                background: "#F8FAFC",
+                                                                border: "1px solid #E2E8F0",
+                                                            }}
+                                                        >
+                                                            {availableSupportTechs.map((tech) => (
+                                                                <button
+                                                                    key={tech.user_id}
+                                                                    type="button"
+                                                                    disabled={!canAddAnotherTechnician}
+                                                                    onClick={() => handleToggleTechnicianCard(tech)}
+                                                                    style={{
+                                                                        padding: "4px 9px",
+                                                                        borderRadius: 999,
+                                                                        border: "1px solid #CBD5E1",
+                                                                        background: "#FFFFFF",
+                                                                        color: canAddAnotherTechnician ? "#1E293B" : "#94A3B8",
+                                                                        fontSize: 11,
+                                                                        fontWeight: 600,
+                                                                        cursor: canAddAnotherTechnician ? "pointer" : "not-allowed",
+                                                                    }}
+                                                                >
+                                                                    + {tech.full_name}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    )}
                                                 </div>
-                                            ))}
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* MODE B: ONE-CLICK CUSTOM GROUP TECHNICIAN PICKER */}
+                                    {effectiveAssignMode === "individual" && (
+                                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                                <span style={{ fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                                                    Select Technicians (1st = Lead, 2nd = Assistant)
+                                                </span>
+                                                {technicians.length > 6 && (
+                                                    <input
+                                                        type="text"
+                                                        value={techSearchQuery}
+                                                        onChange={(e) => setTechSearchQuery(e.target.value)}
+                                                        placeholder="Search technician..."
+                                                        style={{
+                                                            padding: "4px 9px",
+                                                            fontSize: 11.5,
+                                                            borderRadius: 7,
+                                                            border: "1px solid #CBD5E1",
+                                                            width: 170,
+                                                            outline: "none",
+                                                        }}
+                                                    />
+                                                )}
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 7, maxHeight: 220, overflowY: "auto", padding: 1 }}>
+                                                {filteredTechPickerList.map((tech) => {
+                                                    const uid = Number(tech.user_id);
+                                                    const uidStr = String(uid);
+                                                    const isLead = String(assignment.lead_technician_id) === uidStr;
+                                                    const isAsst = String(assignment.assistant_technician_id) === uidStr;
+                                                    const isExtra = selectedAdditionalTechIds.includes(uid);
+                                                    const isSelected = isLead || isAsst || isExtra;
+                                                    const isFull = getTechDailyCount(uid) >= MAX_JOBS_PER_TEAM_PER_DAY;
+                                                    const needsExtraSlot = !isSelected && Boolean(assignment.lead_technician_id && assignment.assistant_technician_id);
+                                                    const slotBlocked = needsExtraSlot && !canAddAnotherTechnician;
+                                                    const disabled = !isSelected && (isFull || slotBlocked || isModalDateSunday);
+                                                    const teamLabel = techToTeamName.get(uid);
+
+                                                    return (
+                                                        <button
+                                                            key={tech.user_id}
+                                                            type="button"
+                                                            disabled={disabled}
+                                                            onClick={() => handleToggleTechnicianCard(tech)}
+                                                            style={{
+                                                                textAlign: "left",
+                                                                padding: "8px 10px",
+                                                                borderRadius: 9,
+                                                                border: isLead
+                                                                    ? "1.5px solid #2563EB"
+                                                                    : isAsst
+                                                                    ? "1.5px solid #0F172A"
+                                                                    : isExtra
+                                                                    ? "1.5px solid #6366F1"
+                                                                    : "1px solid #E2E8F0",
+                                                                background: isLead
+                                                                    ? "#EFF6FF"
+                                                                    : isAsst
+                                                                    ? "#F1F5F9"
+                                                                    : isExtra
+                                                                    ? "#EEF2FF"
+                                                                    : disabled
+                                                                    ? "#F8FAFC"
+                                                                    : "#FFFFFF",
+                                                                opacity: disabled ? 0.55 : 1,
+                                                                cursor: disabled ? "not-allowed" : "pointer",
+                                                                display: "flex",
+                                                                alignItems: "center",
+                                                                justifyContent: "space-between",
+                                                                gap: 8,
+                                                                transition: "all 0.12s ease",
+                                                            }}
+                                                        >
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ fontSize: 12, fontWeight: 700, color: "#0F172A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                                                    {tech.full_name}
+                                                                </div>
+                                                                {teamLabel && (
+                                                                    <div style={{ fontSize: 10, color: "#64748B", fontWeight: 600 }}>
+                                                                        {teamLabel}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                            {isLead ? (
+                                                                <span style={{ fontSize: 10, fontWeight: 700, background: "#2563EB", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
+                                                                    Lead
+                                                                </span>
+                                                            ) : isAsst ? (
+                                                                <span style={{ fontSize: 10, fontWeight: 700, background: "#10213F", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
+                                                                    Assistant
+                                                                </span>
+                                                            ) : isExtra ? (
+                                                                <span style={{ fontSize: 10, fontWeight: 700, background: "#4F46E5", color: "#FFFFFF", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
+                                                                    Extra
+                                                                </span>
+                                                            ) : isFull ? (
+                                                                <span style={{ fontSize: 10, fontWeight: 700, background: "#FEE2E2", color: "#B91C1C", padding: "1.5px 7px", borderRadius: 999, flexShrink: 0 }}>
+                                                                    Booked
+                                                                </span>
+                                                            ) : (
+                                                                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#10B981", flexShrink: 0 }} title="Available" />
+                                                            )}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
                                         </div>
                                     )}
 
                                     {exceedsDailyLimit && (
                                         <div style={{ fontSize: 11, color: "#DC2626", fontWeight: 600 }}>
                                             {isModalDateSunday
-                                                ? "Sunday is a rest day. Please reschedule."
+                                                ? "Sunday is a rest day. Please send a Reschedule Notice."
                                                 : isDateSlotsFull
-                                                ? `Exceeds ${MAX_DAILY_SLOTS} daily slots on ${modalDateYmd}.`
+                                                ? `Exceeds ${MAX_DAILY_SLOTS} daily slots on ${modalDateYmd} (${projectedSlotsOnDate}/${MAX_DAILY_SLOTS}).`
                                                 : `A selected technician already has a job on ${modalDateYmd}.`}
                                         </div>
                                     )}
 
-                                    {/* ASSIGNED ROSTER VISUAL CONFIRMATION BOX */}
+                                    {/* UNIFIED ASSIGNED ROSTER SUMMARY CARD */}
                                     <div
                                         style={{
                                             background: isBothSelected && !hasIncompleteAdditional ? "#F0FDF4" : "#F8FAFC",
                                             border: `1px solid ${isBothSelected && !hasIncompleteAdditional ? "#86EFAC" : "#E2E8F0"}`,
                                             borderRadius: 10,
-                                            padding: "10px 14px",
+                                            padding: "10px 12px",
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: 7,
                                         }}
                                     >
-                                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-                                            <span style={{ fontSize: 11, fontWeight: 700, color: isBothSelected ? "#166534" : "#64748B" }}>
-                                                {currentSelectedTechIds.length > 2
-                                                    ? `Assigned Roster · ${currentSelectedTechIds.length} techs (${currentBookingSlots} slot${currentBookingSlots > 1 ? "s" : ""})`
-                                                    : "Assigned Team"}
+                                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                            <span style={{ fontSize: 11, fontWeight: 800, color: isBothSelected ? "#166534" : "#64748B" }}>
+                                                {currentSelectedTechIds.length > 0
+                                                    ? `Assigned Roster · ${currentSelectedTechIds.length} tech${currentSelectedTechIds.length > 1 ? "s" : ""} (${currentBookingSlots} slot${currentBookingSlots > 1 ? "s" : ""})`
+                                                    : "Assigned Roster"}
                                             </span>
-                                            {isBothSelected && !hasIncompleteAdditional ? (
-                                                <span style={{ fontSize: 11, fontWeight: 600, color: "#16A34A" }}>
-                                                    ✓ Ready
-                                                </span>
-                                            ) : (
-                                                <span style={{ fontSize: 11, fontWeight: 500, color: "#D97706" }}>
-                                                    {hasIncompleteAdditional ? "Complete added row" : "Select 2 Technicians"}
-                                                </span>
-                                            )}
-                                        </div>
-                                        {isBothSelected ? (
-                                            <div style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12, fontWeight: 600, color: "#0E1A33" }}>
-                                                <div>
-                                                    {selectedLead?.full_name} (Lead) &amp; {selectedAssistant?.full_name} (Assistant)
-                                                </div>
-                                                {!isTeamsDisbandedForDate && selectedAdditionalTeams.length > 0 && (
-                                                    <div style={{ fontSize: 11.5, color: "#1D4ED8" }}>
-                                                        + Teams: {selectedAdditionalTeams.map((tm) => tm.team_name).join(", ")}
-                                                    </div>
+                                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                                {isBothSelected && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleSwapRoles}
+                                                        style={{
+                                                            border: "1px solid #BFDBFE",
+                                                            background: "#FFFFFF",
+                                                            color: "#2563EB",
+                                                            fontSize: 10.5,
+                                                            fontWeight: 700,
+                                                            padding: "2px 8px",
+                                                            borderRadius: 6,
+                                                            cursor: "pointer",
+                                                        }}
+                                                    >
+                                                        ⇄ Swap Lead
+                                                    </button>
                                                 )}
-                                                {selectedAdditionalTechIds.length > 0 && (
-                                                    <div style={{ fontSize: 11.5, color: "#334155" }}>
-                                                        + Extra: {selectedAdditionalTechIds.map((uid) => getTechNameById(uid)).join(", ")}
-                                                    </div>
+                                                {currentSelectedTechIds.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleClearRoster}
+                                                        style={{
+                                                            border: "none",
+                                                            background: "transparent",
+                                                            color: "#64748B",
+                                                            fontSize: 10.5,
+                                                            fontWeight: 700,
+                                                            cursor: "pointer",
+                                                            padding: "2px 4px",
+                                                        }}
+                                                    >
+                                                        Clear
+                                                    </button>
+                                                )}
+                                                {isBothSelected && !hasIncompleteAdditional ? (
+                                                    <span style={{ fontSize: 11, fontWeight: 700, color: "#16A34A" }}>
+                                                        ✓ Ready
+                                                    </span>
+                                                ) : (
+                                                    <span style={{ fontSize: 11, fontWeight: 600, color: "#D97706" }}>
+                                                        Select at least 2
+                                                    </span>
                                                 )}
                                             </div>
+                                        </div>
+
+                                        {currentSelectedTechIds.length > 0 ? (
+                                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                                                {selectedLead && (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, background: "#FFFFFF", border: "1px solid #BFDBFE", color: "#1E293B", padding: "3px 8px", borderRadius: 7 }}>
+                                                        <span style={{ fontSize: 9.5, fontWeight: 800, background: "#2563EB", color: "#FFFFFF", padding: "1px 5px", borderRadius: 4 }}>LEAD</span>
+                                                        {selectedLead.full_name}
+                                                    </span>
+                                                )}
+                                                {selectedAssistant && (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, background: "#FFFFFF", border: "1px solid #CBD5E1", color: "#1E293B", padding: "3px 8px", borderRadius: 7 }}>
+                                                        <span style={{ fontSize: 9.5, fontWeight: 800, background: "#475569", color: "#FFFFFF", padding: "1px 5px", borderRadius: 4 }}>ASST</span>
+                                                        {selectedAssistant.full_name}
+                                                    </span>
+                                                )}
+                                                {!isTeamsDisbandedForDate &&
+                                                    selectedAdditionalTeams.map((tm) => (
+                                                        <span
+                                                            key={`chip-team-${tm.team_id}`}
+                                                            style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, background: "#EEF2FF", border: "1px solid #C7D2FE", color: "#3730A3", padding: "3px 8px", borderRadius: 7 }}
+                                                        >
+                                                            + {tm.team_name}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleToggleTeamCard(tm)}
+                                                                aria-label={`Remove ${tm.team_name}`}
+                                                                style={{ border: "none", background: "transparent", color: "#4338CA", cursor: "pointer", fontWeight: 800, padding: 0, lineHeight: 1 }}
+                                                            >
+                                                                ×
+                                                            </button>
+                                                        </span>
+                                                    ))}
+                                                {selectedAdditionalTechIds.map((uid) => (
+                                                    <span
+                                                        key={`chip-tech-${uid}`}
+                                                        style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 600, background: "#FFFFFF", border: "1px solid #CBD5E1", color: "#334155", padding: "3px 8px", borderRadius: 7 }}
+                                                    >
+                                                        + {getTechNameById(uid)}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleToggleTechnicianCard({ user_id: uid })}
+                                                            aria-label="Remove technician"
+                                                            style={{ border: "none", background: "transparent", color: "#64748B", cursor: "pointer", fontWeight: 800, padding: 0, lineHeight: 1 }}
+                                                        >
+                                                            ×
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
                                         ) : (
-                                            <div style={{ fontSize: 11, color: "#94A3B8" }}>
-                                                Choose a Lead and an Assistant technician above.
+                                            <div style={{ fontSize: 11.5, color: "#94A3B8" }}>
+                                                {effectiveAssignMode === "team"
+                                                    ? "Click a team above to assign."
+                                                    : "Click at least 2 technicians above to assign."}
                                             </div>
                                         )}
                                     </div>
-                                </>
+                                </div>
                             )}
 
                             {/* IF STATUS == PAYMENT INCOMPLETE */}
@@ -3255,10 +3640,75 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                     <CreditCardIcon size={14} color="#64748B" />
                                     <span>Payment: <strong style={{ color: "#1E2F5F" }}>{clientPanel.payment_status}{clientPanel.amount_paid ? ` · ${formatCurrency(clientPanel.amount_paid)}` : ""}</strong></span>
                                 </p>
-                                <p style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-                                    <WrenchIcon size={14} color="#64748B" />
-                                    <span>Assigned Tech: <strong style={{ color: "#1E2F5F" }}>{clientPanel.assigned_tech_name || "Unassigned"}</strong></span>
-                                </p>
+                                {(clientPanel.turnover_submitted_by_name || clientPanel.payment_turnover?.collected_by_tech_name) && (
+                                    <p style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+                                        <UserIcon size={14} color="#64748B" />
+                                        <span>
+                                            Turnover Submitted By:{" "}
+                                            <strong style={{ color: "#1E2F5F" }}>
+                                                {clientPanel.turnover_submitted_by_name || clientPanel.payment_turnover?.collected_by_tech_name}
+                                            </strong>
+                                        </span>
+                                    </p>
+                                )}
+                                <div style={{ margin: 0, display: "flex", alignItems: "flex-start", gap: 8 }}>
+                                    <WrenchIcon size={14} color="#64748B" style={{ marginTop: 2, flexShrink: 0 }} />
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 0 }}>
+                                        <span>Assigned Team &amp; Tech:</span>
+                                        {clientPanel.is_ocular_inspection && Array.isArray(clientPanel.ocular_personnel) && clientPanel.ocular_personnel.length > 0 ? (
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                                {clientPanel.ocular_personnel.map((person, idx) => (
+                                                    <div key={person.user_id || idx} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#1E2F5F" }}>
+                                                        <span>{person.name || person.full_name || "Staff"}</span>
+                                                        <span style={{ fontSize: 9.5, fontWeight: 700, background: "#EAF2FF", color: "#2563EB", padding: "1px 5px", borderRadius: 4, textTransform: "uppercase" }}>
+                                                            {Number(person.role_id) === 3 || person.personnel_role === "admin_assistant" ? "Admin Asst" : "Tech"}
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ) : clientPanel.lead_technician_name || clientPanel.assigned_tech_name ? (
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                                {buildAssignedTechRows(clientPanel).map((tech, idx) => {
+                                                    const isLead = tech.tone === "lead";
+                                                    const isAsst = tech.tone === "assistant";
+                                                    return (
+                                                        <div
+                                                            key={`${tech.name}-${idx}`}
+                                                            style={{
+                                                                display: "flex",
+                                                                alignItems: "center",
+                                                                gap: 6,
+                                                                fontSize: 12,
+                                                                fontWeight: 600,
+                                                                color: isLead ? "#1E40AF" : isAsst ? "#065F46" : "#334155",
+                                                            }}
+                                                        >
+                                                            <UserIcon
+                                                                size={13}
+                                                                color={isLead ? "#2563EB" : isAsst ? "#059669" : "#64748B"}
+                                                            />
+                                                            <span>{tech.name}</span>
+                                                            <span
+                                                                style={{
+                                                                    fontSize: 10,
+                                                                    fontWeight: 700,
+                                                                    background: isLead ? "#DBEAFE" : isAsst ? "#D1FAE5" : "#F1F5F9",
+                                                                    color: isLead ? "#1D4ED8" : isAsst ? "#047857" : "#475569",
+                                                                    padding: "1px 6px",
+                                                                    borderRadius: 5,
+                                                                }}
+                                                            >
+                                                                {tech.badge}
+                                                            </span>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        ) : (
+                                            <strong style={{ color: "#64748B" }}>Unassigned</strong>
+                                        )}
+                                    </div>
+                                </div>
                             </div>
                         </div>
 

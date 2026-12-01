@@ -90,6 +90,7 @@ export default function CalendarSummary({
     const [savingEdit, setSavingEdit] = useState(false);
 
     const debounceRef = useRef(null);
+    const dateJumpInputRef = useRef(null);
 
     useEffect(() => {
         clearTimeout(debounceRef.current);
@@ -180,6 +181,30 @@ export default function CalendarSummary({
         }
     };
 
+    const handleOpenDatePicker = () => {
+        const input = dateJumpInputRef.current;
+        if (!input) return;
+        if (typeof input.showPicker === "function") {
+            try {
+                input.showPicker();
+                return;
+            } catch {
+                // Fallback below
+            }
+        }
+        input.focus();
+        input.click();
+    };
+
+    const handleJumpToDate = (pickedDate) => {
+        if (!pickedDate || !/^\d{4}-\d{2}-\d{2}$/.test(pickedDate)) return;
+        const targetMonth = pickedDate.slice(0, 7);
+        setSelectedDate(pickedDate);
+        if (targetMonth !== month) {
+            setMonth(targetMonth);
+        }
+    };
+
     const openEditModal = (item) => {
         setEditTarget(item);
         setEditDateValue(item.predicted_due_date || "");
@@ -242,6 +267,26 @@ export default function CalendarSummary({
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative inline-flex items-center">
+                        <button
+                            type="button"
+                            title="Jump to date"
+                            aria-label="Pick a specific date"
+                            onClick={handleOpenDatePicker}
+                            className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#2563EB] cursor-pointer"
+                        >
+                            <CalendarIcon size={15} />
+                        </button>
+                        <input
+                            ref={dateJumpInputRef}
+                            type="date"
+                            aria-label="Jump to date"
+                            value={selectedDate || `${month}-01`}
+                            onChange={(e) => handleJumpToDate(e.target.value)}
+                            className="sr-only"
+                            tabIndex={-1}
+                        />
+                    </div>
                     <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
                         <button
                             type="button"

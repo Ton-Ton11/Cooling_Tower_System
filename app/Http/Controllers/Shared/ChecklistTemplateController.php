@@ -280,7 +280,6 @@ class ChecklistTemplateController extends Controller
         ])
             ->where('is_active', true)
             ->whereNull('archived_at')
-            ->where('service_id', (int) $booking->service_id)
             ->orderByDesc('updated_at')
             ->get();
 
@@ -289,10 +288,11 @@ class ChecklistTemplateController extends Controller
 
         foreach ($templates as $template) {
             $formatted = $this->formatTemplate($template);
+            $sameService = (int) $template->service_id === (int) $booking->service_id;
             $matchedNames = [];
 
             if (empty($bookingUnitKeys)) {
-                $isMatch = true;
+                $unitMatch = true;
                 $matchScore = 1;
             } else {
                 foreach ($template->unitTypes as $ut) {
@@ -305,15 +305,17 @@ class ChecklistTemplateController extends Controller
                         $matchedNames[] = $ut->name;
                     }
                 }
-                $isMatch = count($matchedNames) > 0;
+                $unitMatch = count($matchedNames) > 0;
                 $matchScore = count($matchedNames);
             }
 
-            $formatted['is_recommended'] = $isMatch;
+            $isRecommended = $sameService && $unitMatch;
+            $formatted['is_recommended'] = $isRecommended;
+            $formatted['same_service'] = $sameService;
             $formatted['matched_unit_types'] = $matchedNames;
             $formatted['match_score'] = $matchScore;
 
-            if ($isMatch) {
+            if ($isRecommended) {
                 $recommended[] = $formatted;
             } else {
                 $other[] = $formatted;
@@ -321,6 +323,9 @@ class ChecklistTemplateController extends Controller
         }
 
         usort($recommended, fn (array $a, array $b) => ($b['match_score'] <=> $a['match_score']) ?: ($b['id'] <=> $a['id']));
+        usort($other, fn (array $a, array $b) => (($b['same_service'] ? 1 : 0) <=> ($a['same_service'] ? 1 : 0))
+            ?: ($b['match_score'] <=> $a['match_score'])
+            ?: ($b['id'] <=> $a['id']));
 
         return response()->json([
             'booking_id' => (int) $booking->booking_id,
