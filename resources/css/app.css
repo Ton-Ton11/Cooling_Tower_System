@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@plugin "daisyui";
+
+.ct-user-form :is(input, select, textarea):is(:user-invalid, .user-invalid-fallback) {
+    border-color: #DC2626;
+    background-color: #FEF2F2;
+}
+
+dialog:modal {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    margin: 0;
+    max-height: 90vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+    background: rgba(16, 33, 63, 0.48);
+    backdrop-filter: blur(2px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+
+.ct-table-region {
+    overflow: auto;
+    max-inline-size: 100%;
+    max-block-size: min(640px, 75vh);
+    container-type: inline-size;
+}
+
+.ct-table-region table {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.ct-table-region thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+}
+
+.ct-table-region tbody th[scope="row"] {
+    position: sticky;
+    inset-inline-start: 0;
+    background: #FFFFFF;
+    z-index: 1;
+}
+
+@container (width < 680px) {
+    .ct-table-region table,
+    .ct-table-region thead,
+    .ct-table-region tbody,
+    .ct-table-region tr,
+    .ct-table-region th,
+    .ct-table-region td {
+        display: block;
+    }
+
+    .ct-table-region thead {
+        display: none;
+    }
+
+    .ct-table-region tbody tr {
+        margin: 10px 12px;
+        border: 1px solid #E2E8F0;
+        border-radius: 12px;
+        padding: 10px 12px;
+        background: #FFFFFF;
+    }
+
+    .ct-table-region tbody th[scope="row"] {
+        position: static;
+        padding: 6px 4px;
+        border-bottom: 1px solid #F1F5F9;
+        max-width: none !important;
+    }
+
+    .ct-table-region tbody td {
+        padding: 6px 4px !important;
+        text-align: left !important;
+        border: none !important;
+    }
+
+    .ct-table-region tbody td[data-label]::before {
+        content: attr(data-label) ": ";
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: #64748B;
+        display: inline-block;
+        margin-right: 6px;
+    }
+}
+
+

@@ -1,0 +1,1169 @@
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import {
+    CUSTOMER_ENDPOINTS,
+    extractErrorMessage,
+    formatCurrency,
+    formatDateTime,
+    formatStorageUrl,
+} from "../../utils/superAdmin";
+import {
+    getOcularWorkspaceState,
+    recordUserActivity,
+    saveOcularWorkspaceState,
+} from "../../utils/userActivityHistory";
+import GcashPaymentCard from "../../Components/GcashPaymentCard";
+
+export default function OcularInspectionPage({
+    mode = "results", // "results" | "payment"
+    initialBooking = null,
+    initialSelectedRec = null,
+    navMeta = null,
+    currentUser = null,
+    addToast,
+    onNavigate,
+    onBookingSync,
+    onSelectUnitForPayment,
+    onDataChanged,
+}) {
+    const userId = currentUser?.id || currentUser?.user_id || null;
+    const savedWorkspace = useMemo(() => getOcularWorkspaceState(userId), [userId]);
+
+    const qtyInputId = useId();
+    const refInputId = useId();
+    const refHintId = useId();
+    const senderInputId = useId();
+    const receiptInputId = useId();
+
+    const targetBookingId =
+        navMeta?.bookingId ||
+        initialBooking?.booking_id ||
+        savedWorkspace?.bookingId ||
+        null;
+
+    const [booking, setBooking] = useState(() => {
+        if (initialBooking && (!targetBookingId || Number(initialBooking.booking_id) === Number(targetBookingId))) {
+            return initialBooking;
+        }
+        return null;
+    });
+    const [loadingBooking, setLoadingBooking] = useState(() => !booking);
+
+    const [selectedRec, setSelectedRec] = useState(() => initialSelectedRec || null);
+    const [quantity, setQuantity] = useState(() =>
+        Math.max(1, Number(navMeta?.quantity ?? savedWorkspace?.quantity ?? 1) || 1)
+    );
+    const [paymentMethod, setPaymentMethod] = useState(
+        () => navMeta?.paymentMethod || savedWorkspace?.paymentMethod || "GCash"
+    );
+    const [paymentOption, setPaymentOption] = useState("half"); // "half" | "full" | "custom"
+    const [customDownPayment, setCustomDownPayment] = useState("");
+    const [referenceNumber, setReferenceNumber] = useState("");
+    const [senderName, setSenderName] = useState("");
+    const [receiptFile, setReceiptFile] = useState(null);
+    const [validationError, setValidationError] = useState("");
+    const [submitting, setSubmitting] = useState(false);
+
+    const fetchBookingById = useCallback(
+        async (desiredBookingId, showLoader = false) => {
+            if (showLoader) setLoadingBooking(true);
+            try {
+                const { data } = await window.axios.get(CUSTOMER_ENDPOINTS.bookings);
+                const list = Array.isArray(data?.data) ? data.data : [];
+                let matched = null;
+                if (desiredBookingId) {
+                    matched = list.find(
+                        (item) => Number(item.booking_id) === Number(desiredBookingId)
+                    );
+                }
+                if (!matched) {
+                    matched = list.find(
+                        (item) =>
+                            (Boolean(item.is_ocular_inspection) || Number(item.service_id) === 4) &&
+                            (item.inspection_status === "Submitted" ||
+                                (Array.isArray(item.ocular_recommendations) &&
+                                    item.ocular_recommendations.length > 0) ||
+                                (Array.isArray(item.ocular_rooms) &&
+                                    item.ocular_rooms.length > 0))
+                    );
+                }
+                if (matched) {
+                    setBooking(matched);
+                    if (onBookingSync) onBookingSync(matched);
+                }
+                return matched;
+            } catch (error) {
+                if (showLoader && addToast) {
+                    addToast(
+                        extractErrorMessage(
+                            error,
+                            "Unable to load ocular inspection results."
+                        ),
+                        "error"
+                    );
+                }
+                return null;
+            } finally {
+                if (showLoader) setLoadingBooking(false);
+            }
+        },
+        [addToast, onBookingSync]
+    );
+
+    useEffect(() => {
+        if (
+            initialBooking &&
+            (!navMeta?.bookingId ||
+                Number(initialBooking.booking_id) === Number(navMeta.bookingId))
+        ) {
+            setBooking(initialBooking);
+            setLoadingBooking(false);
+            fetchBookingById(initialBooking.booking_id, false);
+        } else {
+            fetchBookingById(targetBookingId, !booking);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [initialBooking?.booking_id, navMeta?.bookingId]);
+
+    useEffect(() => {
+        if (initialSelectedRec) {
+            setSelectedRec(initialSelectedRec);
+            return;
+        }
+        if (!booking) return;
+        const recs = Array.isArray(booking.ocular_recommendations)
+            ? booking.ocular_recommendations
+            : [];
+        const desiredRecId =
+            navMeta?.recommendationId ||
+            (Number(savedWorkspace?.bookingId) === Number(booking.booking_id)
+                ? savedWorkspace?.recommendationId
+                : null);
+
+        if (desiredRecId) {
+            const found = recs.find(
+                (r) => Number(r.recommendation_id) === Number(desiredRecId)
+            );
+            if (found) {
+                setSelectedRec(found);
+                return;
+            }
+        }
+        if (mode === "payment" && !selectedRec && recs.length > 0) {
+            const firstAvailable =
+                recs.find((r) => r.ac_unit_id && r.unit_current_status !== "Sold") ||
+                recs[0];
+            setSelectedRec(firstAvailable || null);
+        }
+    }, [booking, initialSelectedRec, mode, navMeta?.recommendationId, savedWorkspace, selectedRec]);
+
+    useEffect(() => {
+        if (!navMeta) return;
+        if (navMeta.quantity) {
+            setQuantity(Math.max(1, Number(navMeta.quantity) || 1));
+        }
+        if (navMeta.paymentMethod) {
+            setPaymentMethod(navMeta.paymentMethod);
+        }
+    }, [navMeta]);
+
+    const rooms = useMemo(
+        () => (Array.isArray(booking?.ocular_rooms) ? booking.ocular_rooms : []),
+        [booking]
+    );
+    const recommendations = useMemo(
+        () =>
+            Array.isArray(booking?.ocular_recommendations)
+                ? booking.ocular_recommendations
+                : [],
+        [booking]
+    );
+    const existingOrders = useMemo(
+        () => (Array.isArray(booking?.ocular_orders) ? booking.ocular_orders : []),
+        [booking]
+    );
+
+    useEffect(() => {
+        if (!booking?.booking_id) return;
+
+        if (mode === "results") {
+            const meta = {
+                bookingId: booking.booking_id,
+                recommendationId: selectedRec?.recommendation_id || null,
+                step: "results",
+            };
+            saveOcularWorkspaceState(userId, meta);
+            recordUserActivity(userId, {
+                pageId: "ocular_results",
+                dedupeKey: `ocular_results_b${booking.booking_id}`,
+                title: `Inspection Results & Recommended AC Units (#${booking.booking_id})`,
+                description: `Booking #${booking.booking_id} • ${rooms.length} room(s) • ${recommendations.length} unit(s)`,
+                icon: "ocular_results",
+                meta,
+            });
+        } else if (mode === "payment" && selectedRec) {
+            const meta = {
+                bookingId: booking.booking_id,
+                recommendationId: selectedRec.recommendation_id,
+                quantity,
+                paymentMethod,
+                step: "payment",
+            };
+            saveOcularWorkspaceState(userId, meta);
+            recordUserActivity(userId, {
+                pageId: "ocular_payment",
+                dedupeKey: `ocular_payment_b${booking.booking_id}`,
+                title: `AC Unit Down Payment (#${booking.booking_id})`,
+                description: `${selectedRec.brand_recommendation}${
+                    selectedRec.model ? ` ${selectedRec.model}` : ""
+                } (${selectedRec.recommended_capacity} HP) • Qty ${quantity} • ${paymentMethod}`,
+                icon: "ocular_payment",
+                meta,
+            });
+        }
+    }, [
+        booking?.booking_id,
+        mode,
+        paymentMethod,
+        quantity,
+        recommendations.length,
+        rooms.length,
+        selectedRec,
+        userId,
+    ]);
+
+    const unitPrice = Number(selectedRec?.unit_price || 0);
+    const totalUnitPrice = unitPrice * Math.max(1, Number(quantity) || 1);
+    const minDownPayment = Math.round(totalUnitPrice * 0.5 * 100) / 100;
+    let downPayment = minDownPayment;
+    if (paymentOption === "full") {
+        downPayment = totalUnitPrice;
+    } else if (paymentOption === "custom") {
+        const parsed = parseFloat(customDownPayment);
+        if (!isNaN(parsed) && parsed > 0) {
+            downPayment = Math.min(totalUnitPrice, Math.max(minDownPayment, parsed));
+        } else {
+            downPayment = minDownPayment;
+        }
+    }
+    const remainingBalance = Math.max(0, totalUnitPrice - downPayment);
+    const isOrderBaseSelected = Boolean(
+        selectedRec?.inventory_status === "Order-Base" ||
+        selectedRec?.is_order_base ||
+        selectedRec?.unit_current_status === "Order Base"
+    );
+    const estimatedArrivalText = selectedRec?.expected_arrival || "Within 5-7 business days";
+
+    const handleSelectUnit = (rec) => {
+        setSelectedRec(rec);
+        setQuantity(1);
+        setValidationError("");
+        const meta = {
+            bookingId: booking.booking_id,
+            recommendationId: rec.recommendation_id,
+            quantity: 1,
+            paymentMethod,
+            step: "payment",
+        };
+        saveOcularWorkspaceState(userId, meta);
+        if (onSelectUnitForPayment) {
+            onSelectUnitForPayment(booking, rec);
+        } else if (onNavigate) {
+            onNavigate("ocular_payment", meta);
+        }
+    };
+
+    const handleGoToResults = () => {
+        setValidationError("");
+        if (onNavigate) {
+            onNavigate("ocular_results", {
+                bookingId: booking?.booking_id || null,
+                recommendationId: selectedRec?.recommendation_id || null,
+                step: "results",
+            });
+        }
+    };
+
+    const handleGoToPaymentStep = () => {
+        if (!selectedRec) return;
+        setValidationError("");
+        if (onNavigate) {
+            onNavigate("ocular_payment", {
+                bookingId: booking?.booking_id || null,
+                recommendationId: selectedRec.recommendation_id,
+                quantity,
+                paymentMethod,
+                step: "payment",
+            });
+        }
+    };
+
+    // Step 2: Submit Down Payment Only (no fulfillment choice yet)
+    const handleSubmitOrder = async (e) => {
+        e.preventDefault();
+        setValidationError("");
+
+        if (!booking?.booking_id || (!selectedRec?.recommendation_id && !selectedRec?.ac_unit_id)) {
+            const msg = "Please select an available recommended AC unit first.";
+            setValidationError(msg);
+            if (addToast) addToast(msg, "error");
+            return;
+        }
+
+        if (
+            ["GCash", "Bank Transfer"].includes(paymentMethod) &&
+            referenceNumber.trim().length < 4
+        ) {
+            const msg = `Enter a valid ${paymentMethod} reference number (min 4 characters).`;
+            setValidationError(msg);
+            if (addToast) addToast(msg, "error");
+            return;
+        }
+
+        setSubmitting(true);
+        try {
+            const fd = new FormData();
+            if (selectedRec.recommendation_id) {
+                fd.append("recommendation_id", selectedRec.recommendation_id);
+            }
+            if (selectedRec.ac_unit_id) {
+                fd.append("ac_unit_id", selectedRec.ac_unit_id);
+            }
+            fd.append("down_payment_amount", String(downPayment));
+            fd.append("quantity", Math.max(1, Number(quantity) || 1));
+            fd.append("payment_method", paymentMethod);
+            if (referenceNumber.trim()) {
+                fd.append("reference_number", referenceNumber.trim());
+            }
+            if (senderName.trim()) {
+                fd.append("sender_name", senderName.trim());
+            }
+            if (receiptFile) {
+                fd.append("receipt_image", receiptFile);
+            }
+
+            const { data } = await window.axios.post(
+                CUSTOMER_ENDPOINTS.storeAcUnitOrder(booking.booking_id),
+                fd,
+                { headers: { "Content-Type": "multipart/form-data" } }
+            );
+
+            if (addToast) {
+                addToast(
+                    data.message || "Down payment submitted for review.",
+                    "success"
+                );
+            }
+
+            setReferenceNumber("");
+            setReceiptFile(null);
+
+            if (onDataChanged) {
+                onDataChanged();
+            }
+
+            const refreshed = await fetchBookingById(booking.booking_id, false);
+            const activeBookingId = refreshed?.booking_id || booking.booking_id;
+
+            recordUserActivity(userId, {
+                pageId: "ocular_results",
+                dedupeKey: `ocular_results_b${activeBookingId}`,
+                title: `Down Payment Submitted (#${activeBookingId})`,
+                description: `${selectedRec.brand_recommendation}${
+                    selectedRec.model ? ` ${selectedRec.model}` : ""
+                } (${selectedRec.recommended_capacity} HP) • ₱${downPayment.toLocaleString()} (${paymentMethod})`,
+                icon: "ocular_results",
+                meta: {
+                    bookingId: activeBookingId,
+                    recommendationId: selectedRec.recommendation_id,
+                    step: "results",
+                },
+            });
+
+            if (onNavigate) {
+                onNavigate("my_orders");
+            }
+        } catch (error) {
+            const msg = extractErrorMessage(
+                error,
+                "Unable to submit down payment."
+            );
+            setValidationError(msg);
+            if (addToast) addToast(msg, "error");
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    if (loadingBooking) {
+        return (
+            <div className="max-w-5xl mx-auto">
+                <div className="bg-white rounded-2xl p-12 text-center text-gray-400 shadow-sm border border-gray-100">
+                    <svg
+                        className="animate-spin h-8 w-8 text-blue-600 mx-auto mb-3"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                    >
+                        <circle
+                            className="opacity-25"
+                            cx="12"
+                            cy="12"
+                            r="10"
+                            stroke="currentColor"
+                            strokeWidth="4"
+                        />
+                        <path
+                            className="opacity-75"
+                            fill="currentColor"
+                            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+                        />
+                    </svg>
+                    <p className="text-sm font-semibold text-gray-600">
+                        Loading ocular inspection details...
+                    </p>
+                </div>
+            </div>
+        );
+    }
+
+    if (!booking) {
+        return (
+            <div className="max-w-5xl mx-auto">
+                <div className="bg-white rounded-2xl p-10 text-center shadow-sm border border-gray-100 space-y-4">
+                    <h1 className="text-lg font-extrabold text-gray-900">
+                        No Ocular Inspection Selected
+                    </h1>
+                    <p className="text-xs text-gray-500 max-w-md mx-auto">
+                        Select an Ocular Inspection booking from My Bookings to view room assessments and recommended AC units.
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => onNavigate && onNavigate("bookings")}
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-sm"
+                    >
+                        &larr; Go to My Bookings
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    const canJumpToPayment = Boolean(
+        selectedRec?.recommendation_id || selectedRec?.ac_unit_id
+    );
+
+    return (
+        <div className="max-w-5xl mx-auto space-y-6">
+            {/* Top Navigation & Progress Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <button
+                    type="button"
+                    onClick={() =>
+                        mode === "payment"
+                            ? handleGoToResults()
+                            : onNavigate && onNavigate("bookings")
+                    }
+                    disabled={submitting}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:border-blue-300 hover:bg-blue-50/40 text-gray-700 text-xs font-bold shadow-xs transition self-start"
+                >
+                    <span>&larr;</span>
+                    <span>
+                        {mode === "payment"
+                            ? "Back to Inspection Results"
+                            : "Back to My Bookings"}
+                    </span>
+                </button>
+
+                <nav
+                    aria-label="Ocular inspection purchase steps"
+                    className="flex items-center gap-2 text-xs flex-wrap"
+                >
+                    <button
+                        type="button"
+                        onClick={handleGoToResults}
+                        disabled={submitting}
+                        aria-current={mode === "results" ? "step" : undefined}
+                        className={`px-3 py-1.5 rounded-xl font-bold transition border ${
+                            mode === "results"
+                                ? "bg-[#1E2F5F] text-white border-[#1E2F5F] shadow-xs"
+                                : "bg-white text-gray-600 border-gray-200 hover:border-blue-300"
+                        }`}
+                    >
+                        1. Results & Fulfillment
+                    </button>
+                    <span className="text-gray-400 font-bold" aria-hidden="true">
+                        &rsaquo;
+                    </span>
+                    <button
+                        type="button"
+                        onClick={handleGoToPaymentStep}
+                        disabled={!canJumpToPayment || submitting}
+                        aria-current={mode === "payment" ? "step" : undefined}
+                        className={`px-3 py-1.5 rounded-xl font-bold transition border ${
+                            mode === "payment"
+                                ? "bg-[#1E2F5F] text-white border-[#1E2F5F] shadow-xs"
+                                : canJumpToPayment
+                                ? "bg-white text-gray-600 border-gray-200 hover:border-blue-300"
+                                : "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed"
+                        }`}
+                    >
+                        2. Down Payment
+                    </button>
+                </nav>
+            </div>
+
+            {/* Page Banner Header */}
+            <div className="ct-hero-banner rounded-xl px-6 py-5 text-white border border-[#1E3A6D]">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#EAF2FF] block">
+                    Booking #{booking.booking_id} • Ocular Inspection
+                </span>
+                <h1 className="text-xl sm:text-2xl font-bold mt-0.5 text-white">
+                    {mode === "results"
+                        ? "Inspection Results & AC Unit Orders"
+                        : "AC Unit Down Payment"}
+                </h1>
+            </div>
+
+            {mode === "results" ? (
+                <div className="space-y-6">
+                    {/* Compact Redirect Notice to My Orders */}
+                    {existingOrders.length > 0 && (
+                        <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                            <div className="space-y-0.5">
+                                <p className="font-extrabold text-blue-950 m-0">
+                                    {existingOrders.length} AC Unit {existingOrders.length === 1 ? "Order" : "Orders"} Linked
+                                </p>
+                                <p className="text-blue-800 m-0">
+                                    Track down payment review, fulfillment selection, and installation schedule in <strong>My Orders</strong>.
+                                </p>
+                            </div>
+                            {onNavigate && (
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate("my_orders")}
+                                    className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-xs shrink-0 cursor-pointer"
+                                >
+                                    Go to My Orders →
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Section 1: Inspected Room Dimensions & Thermal Load */}
+                    <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-gray-100 space-y-4">
+                        <h2 className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
+                            Inspected Room Dimensions & Thermal Load ({rooms.length})
+                        </h2>
+                        {rooms.length === 0 ? (
+                            <p className="text-xs text-gray-500 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                Room inspection data is being prepared by our team.
+                            </p>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                                {rooms.map((rm, idx) => (
+                                    <div
+                                        key={rm.room_id || idx}
+                                        className="bg-gray-50/90 rounded-2xl p-4 border border-gray-200/80 text-xs space-y-2"
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <h3 className="font-extrabold text-gray-900">
+                                                {rm.room_name || `Room ${idx + 1}`} — {rm.room_category}
+                                            </h3>
+                                            {rm.estimated_hp && (
+                                                <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 font-bold text-[11px] shrink-0">
+                                                    Est. {rm.estimated_hp} HP
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-1.5 text-[11px] text-gray-600">
+                                            <span>
+                                                Dimensions:{" "}
+                                                <strong>
+                                                    {rm.room_length} &times; {rm.room_width} &times;{" "}
+                                                    {rm.ceiling_height} {rm.unit_of_measurement}
+                                                </strong>
+                                            </span>
+                                            <span>
+                                                Sun Exposure: <strong>{rm.sun_exposure_level}</strong>
+                                            </span>
+                                            <span>
+                                                Max Occupancy: <strong>{rm.maximum_occupancy} pax</strong>
+                                            </span>
+                                            <span>
+                                                Glazing: <strong>{rm.window_size_glazing}</strong>
+                                            </span>
+                                            <span className="col-span-2">
+                                                Heat Equipment:{" "}
+                                                <strong>{rm.heat_generating_equipment}</strong>
+                                            </span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        {(booking.admin_customer_note || booking.admin_customer_attachment_url) && (
+                            <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 text-xs space-y-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800 block">
+                                    Note
+                                </span>
+                                {booking.admin_customer_note && (
+                                    <p className="text-gray-800 whitespace-pre-line">{booking.admin_customer_note}</p>
+                                )}
+                                {booking.admin_customer_attachment_url && (
+                                    /\.(pdf|docx?)($|\?)/i.test(booking.admin_customer_attachment_url) ? (
+                                        <a
+                                            href={formatStorageUrl(booking.admin_customer_attachment_url)}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex items-center gap-1.5 text-blue-700 font-semibold underline"
+                                        >
+                                            View Attached File
+                                        </a>
+                                    ) : (
+                                        <a
+                                            href={formatStorageUrl(booking.admin_customer_attachment_url)}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-block"
+                                        >
+                                            <img
+                                                src={formatStorageUrl(booking.admin_customer_attachment_url)}
+                                                alt="Inspection attachment"
+                                                className="max-h-36 rounded-lg border border-blue-200 object-cover"
+                                            />
+                                        </a>
+                                    )
+                                )}
+                            </div>
+                        )}
+                    </section>
+
+                    {/* Section 2: Recommended AC Specifications & Brands */}
+                    <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-gray-100 space-y-4">
+                        <h2 className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
+                            Recommended AC Units ({recommendations.length})
+                        </h2>
+                        {recommendations.length === 0 ? (
+                            <p className="text-xs text-gray-500 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                AC unit recommendations will appear here once submitted by our Admin Assistant.
+                            </p>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                {recommendations.map((rec) => {
+                                    const isOrderBase =
+                                        rec.inventory_status === "Order-Base" ||
+                                        rec.is_order_base ||
+                                        rec.unit_current_status === "Order Base";
+                                    const isSoldOut =
+                                        !isOrderBase &&
+                                        rec.unit_current_status === "Sold";
+                                    const isCurrentlySelected =
+                                        Number(selectedRec?.recommendation_id) ===
+                                        Number(rec.recommendation_id);
+                                    return (
+                                        <div
+                                            key={rec.recommendation_id}
+                                            className={`bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition ${
+                                                isCurrentlySelected
+                                                    ? "border-blue-500 ring-2 ring-blue-500/15"
+                                                    : "border-gray-200 hover:border-blue-400"
+                                            }`}
+                                        >
+                                            <div>
+                                                <div className="h-44 bg-slate-100 flex items-center justify-center relative overflow-hidden border-b border-gray-100">
+                                                    {rec.unit_image_url ? (
+                                                        <img
+                                                            src={formatStorageUrl(rec.unit_image_url)}
+                                                            alt={`${rec.brand_recommendation} ${rec.model || "AC Unit"}`}
+                                                            className="w-full h-full object-cover"
+                                                            onError={(e) => {
+                                                                e.currentTarget.style.display = "none";
+                                                            }}
+                                                        />
+                                                    ) : (
+                                                        <div className="text-center text-slate-400 p-4">
+                                                            <svg
+                                                                className="w-10 h-10 mx-auto mb-1 text-slate-300"
+                                                                fill="none"
+                                                                stroke="currentColor"
+                                                                viewBox="0 0 24 24"
+                                                                aria-hidden="true"
+                                                            >
+                                                                <path
+                                                                    strokeLinecap="round"
+                                                                    strokeLinejoin="round"
+                                                                    strokeWidth="1.8"
+                                                                    d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"
+                                                                />
+                                                            </svg>
+                                                            <span className="text-[11px] font-semibold">
+                                                                {rec.brand_recommendation} {rec.recommended_ac_type}
+                                                            </span>
+                                                        </div>
+                                                    )}
+                                                    <span
+                                                        className={`absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                                                            rec.inventory_status === "Order-Base"
+                                                                ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                                                : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                                        }`}
+                                                    >
+                                                        {rec.unit_current_status === "Reserved"
+                                                            ? "Reserved"
+                                                            : rec.inventory_status || "Available"}
+                                                    </span>
+                                                </div>
+
+                                                <div className="p-4 space-y-2 text-xs">
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div>
+                                                            <h3 className="text-sm font-extrabold text-gray-900">
+                                                                {rec.brand_recommendation}{" "}
+                                                                {rec.model ? `• ${rec.model}` : ""}
+                                                            </h3>
+                                                            {rec.price_range_label && (
+                                                                <p className="text-[11px] text-gray-500">
+                                                                    {rec.price_range_label}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                        {rec.unit_price > 0 && (
+                                                            <span className="text-sm font-extrabold text-blue-700 shrink-0">
+                                                                {formatCurrency(rec.unit_price)}
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                                                        <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 font-bold text-[11px]">
+                                                            {rec.recommended_capacity} HP
+                                                        </span>
+                                                        <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-700 font-semibold text-[11px]">
+                                                            {rec.recommended_ac_type}
+                                                        </span>
+                                                        <span className="px-2 py-0.5 rounded-md bg-[#EAF2FF] text-[#2563EB] font-semibold text-[11px]">
+                                                            {rec.motor_type_recommendation}
+                                                        </span>
+                                                    </div>
+
+                                                    {rec.notes && (
+                                                        <p className="text-[11px] text-[#64748B] pt-1">
+                                                            {rec.notes}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="px-4 pb-4 pt-2 border-t border-[#E2E8F0]">
+                                                <button
+                                                    type="button"
+                                                    disabled={isSoldOut}
+                                                    onClick={() => handleSelectUnit(rec)}
+                                                    className="w-full py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                                                >
+                                                    {isSoldOut
+                                                        ? "Already Sold"
+                                                        : isOrderBase
+                                                        ? "Select Order-Base Unit"
+                                                        : "Select Unit & Pay Down Payment"}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </section>
+                </div>
+            ) : !selectedRec ? (
+                <div className="bg-white rounded-2xl p-8 text-center shadow-sm border border-gray-100 space-y-4">
+                    <h2 className="text-base font-extrabold text-gray-900">
+                        No AC Unit Selected Yet
+                    </h2>
+                    <p className="text-xs text-gray-500">
+                        Select a recommended AC unit from your inspection results to submit your down payment.
+                    </p>
+                    <button
+                        type="button"
+                        onClick={handleGoToResults}
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition"
+                    >
+                        &larr; View Recommended AC Units
+                    </button>
+                </div>
+            ) : (
+                <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-gray-100">
+                    <form
+                        onSubmit={handleSubmitOrder}
+                        noValidate
+                        className="space-y-6 text-xs"
+                    >
+                        {validationError && (
+                            <div
+                                role="alert"
+                                className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3.5 font-semibold"
+                            >
+                                {validationError}
+                            </div>
+                        )}
+
+                        {/* Selected AC Unit Summary */}
+                        <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-center gap-3.5">
+                                {selectedRec.unit_image_url && (
+                                    <img
+                                        src={formatStorageUrl(selectedRec.unit_image_url)}
+                                        alt={`${selectedRec.brand_recommendation} ${selectedRec.model || "AC Unit"}`}
+                                        className="w-16 h-16 rounded-xl object-cover border border-blue-200 shrink-0"
+                                        onError={(e) => {
+                                            e.currentTarget.style.display = "none";
+                                        }}
+                                    />
+                                )}
+                                <div>
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
+                                        Selected Unit
+                                    </span>
+                                    <h2 className="text-sm font-extrabold text-gray-900">
+                                        {selectedRec.brand_recommendation}{" "}
+                                        {selectedRec.model || ""} (
+                                        {selectedRec.recommended_capacity} HP)
+                                    </h2>
+                                    <p className="text-[11px] text-gray-600">
+                                        {selectedRec.recommended_ac_type} •{" "}
+                                        {selectedRec.motor_type_recommendation} • Price:{" "}
+                                        <strong>{formatCurrency(unitPrice)}</strong>
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                                <label
+                                    htmlFor={qtyInputId}
+                                    className="font-bold text-gray-700"
+                                >
+                                    Qty
+                                </label>
+                                <input
+                                    id={qtyInputId}
+                                    type="number"
+                                    min={1}
+                                    max={10}
+                                    value={quantity}
+                                    onChange={(e) =>
+                                        setQuantity(
+                                            Math.max(
+                                                1,
+                                                parseInt(e.target.value, 10) || 1
+                                            )
+                                        )
+                                    }
+                                    className="w-16 px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl font-bold text-center"
+                                />
+                            </div>
+                        </div>
+
+                        {isOrderBaseSelected && (
+                            <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+                                <div>
+                                    <span className="font-extrabold text-amber-950 text-xs block">
+                                        Order-Base Unit (50% Min Down Payment)
+                                    </span>
+                                    <span className="text-[11px] text-amber-800">
+                                        Estimated Arrival: <strong>{estimatedArrivalText}</strong>
+                                    </span>
+                                </div>
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-200/80 text-amber-900 font-extrabold text-[10px]">
+                                    Order On Demand
+                                </span>
+                            </div>
+                        )}
+
+                        {/* 1. Down Payment Amount */}
+                        <fieldset className="space-y-2.5 border-0 p-0 m-0">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1">
+                                <legend className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px]">
+                                    Down Payment Amount (50% Minimum)
+                                </legend>
+                                <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200 self-start sm:self-auto">
+                                    Min 50%: {formatCurrency(minDownPayment)}
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <label
+                                    className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                                        paymentOption === "half"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
+                                            : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="payment_option"
+                                        value="half"
+                                        checked={paymentOption === "half"}
+                                        onChange={() => setPaymentOption("half")}
+                                        className="mt-0.5 text-blue-600"
+                                    />
+                                    <div>
+                                        <span className="block text-xs font-extrabold">
+                                            50% Down Payment
+                                        </span>
+                                        <span className="text-xs font-bold text-emerald-700 block mt-0.5">
+                                            {formatCurrency(minDownPayment)}
+                                        </span>
+                                    </div>
+                                </label>
+
+                                <label
+                                    className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                                        paymentOption === "full"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
+                                            : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="payment_option"
+                                        value="full"
+                                        checked={paymentOption === "full"}
+                                        onChange={() => setPaymentOption("full")}
+                                        className="mt-0.5 text-blue-600"
+                                    />
+                                    <div>
+                                        <span className="block text-xs font-extrabold">
+                                            100% Full Payment
+                                        </span>
+                                        <span className="text-xs font-bold text-blue-700 block mt-0.5">
+                                            {formatCurrency(totalUnitPrice)}
+                                        </span>
+                                    </div>
+                                </label>
+
+                                <label
+                                    className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                                        paymentOption === "custom"
+                                            ? "border-blue-600 bg-blue-50/70 text-blue-900"
+                                            : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="payment_option"
+                                        value="custom"
+                                        checked={paymentOption === "custom"}
+                                        onChange={() => setPaymentOption("custom")}
+                                        className="mt-0.5 text-blue-600"
+                                    />
+                                    <div className="w-full">
+                                        <span className="block text-xs font-extrabold">
+                                            Custom (≥ 50%)
+                                        </span>
+                                        {paymentOption === "custom" && (
+                                            <div className="mt-2 flex items-center gap-1">
+                                                <span className="text-xs font-bold text-gray-500">₱</span>
+                                                <input
+                                                    type="number"
+                                                    min={minDownPayment}
+                                                    max={totalUnitPrice}
+                                                    step="100"
+                                                    value={customDownPayment}
+                                                    placeholder={String(minDownPayment)}
+                                                    onChange={(e) => setCustomDownPayment(e.target.value)}
+                                                    onClick={(e) => e.stopPropagation()}
+                                                    className="w-full text-xs font-bold px-2 py-1 border border-blue-400 rounded-lg bg-white"
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                </label>
+                            </div>
+                        </fieldset>
+
+                        {/* 2. Payment Method */}
+                        <fieldset className="space-y-2.5 border-0 p-0 m-0">
+                            <legend className="font-extrabold text-gray-800 uppercase tracking-wider text-[11px] mb-2">
+                                Payment Method
+                            </legend>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                {["GCash", "Bank Transfer", "Cash"].map((method) => {
+                                    const checked = paymentMethod === method;
+                                    return (
+                                        <label
+                                            key={method}
+                                            className={`flex items-start gap-2.5 p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                                                checked
+                                                    ? "border-blue-600 bg-blue-50/70 text-blue-900"
+                                                    : "border-gray-200 hover:border-blue-200 bg-white text-gray-700"
+                                            }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="payment_method"
+                                                value={method}
+                                                checked={checked}
+                                                onChange={() => {
+                                                    setPaymentMethod(method);
+                                                    setValidationError("");
+                                                }}
+                                                className="mt-0.5 text-blue-600"
+                                            />
+                                            <div>
+                                                <span className="block text-xs font-extrabold">
+                                                    {method}
+                                                </span>
+                                                <span className="text-[10px] text-gray-500 font-normal">
+                                                    {formatCurrency(downPayment)}
+                                                </span>
+                                            </div>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        </fieldset>
+
+                        {/* Digital Transfer Reference & Receipt Upload */}
+                        {["GCash", "Bank Transfer"].includes(paymentMethod) ? (
+                            <div className="bg-gray-50 rounded-2xl p-4 border border-gray-200 space-y-3.5">
+                                {paymentMethod === "GCash" && (
+                                    <GcashPaymentCard
+                                        variant="light"
+                                        badge={`Down Payment: ${formatCurrency(downPayment)}`}
+                                    />
+                                )}
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                    <div>
+                                        <label
+                                            htmlFor={refInputId}
+                                            className="block font-bold text-gray-700 mb-1"
+                                        >
+                                            Reference Number <span className="text-red-500">*</span>
+                                        </label>
+                                        <input
+                                            id={refInputId}
+                                            type="text"
+                                            required
+                                            maxLength={60}
+                                            aria-describedby={refHintId}
+                                            value={referenceNumber}
+                                            onChange={(e) => {
+                                                setReferenceNumber(e.target.value);
+                                                if (validationError) setValidationError("");
+                                            }}
+                                            placeholder="Transaction reference no."
+                                            className="w-full px-3.5 py-2 bg-white border border-gray-300 rounded-xl font-mono"
+                                        />
+                                        <span id={refHintId} className="sr-only">
+                                            Enter your payment reference number.
+                                        </span>
+                                    </div>
+                                    <div>
+                                        <label
+                                            htmlFor={senderInputId}
+                                            className="block font-bold text-gray-700 mb-1"
+                                        >
+                                            Sender Name
+                                        </label>
+                                        <input
+                                            id={senderInputId}
+                                            type="text"
+                                            autoComplete="name"
+                                            value={senderName}
+                                            onChange={(e) => setSenderName(e.target.value)}
+                                            placeholder="Account holder name"
+                                            className="w-full px-3.5 py-2 bg-white border border-gray-300 rounded-xl"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor={receiptInputId}
+                                        className="block font-bold text-gray-700 mb-1"
+                                    >
+                                        Payment Receipt Image
+                                    </label>
+                                    <input
+                                        id={receiptInputId}
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={(e) =>
+                                            setReceiptFile(e.target.files?.[0] || null)
+                                        }
+                                        className="w-full text-xs text-gray-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-semibold bg-white border border-gray-300 rounded-xl p-1.5"
+                                    />
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="bg-gray-50 rounded-2xl p-4 border border-gray-200 space-y-2">
+                                <label
+                                    htmlFor={receiptInputId}
+                                    className="block font-bold text-gray-700"
+                                >
+                                    Payment Receipt Image (Optional)
+                                </label>
+                                <input
+                                    id={receiptInputId}
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) =>
+                                        setReceiptFile(e.target.files?.[0] || null)
+                                    }
+                                    className="w-full text-xs text-gray-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-semibold bg-white border border-gray-300 rounded-xl p-1.5"
+                                />
+                            </div>
+                        )}
+
+                        {/* Concise Step Notice */}
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-[11px] text-slate-600">
+                            Fulfillment choice (Pick Up, Deliver, or Deliver &amp; Install) unlocks once Admin Assistant approves your down payment.
+                        </div>
+
+                        {/* Payment Breakdown Summary */}
+                        <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 space-y-2">
+                            <div className="flex items-center justify-between text-slate-300">
+                                <span>
+                                    Total Unit Price ({quantity} unit{quantity > 1 ? "s" : ""})
+                                </span>
+                                <span className="font-bold text-white">
+                                    {formatCurrency(totalUnitPrice)}
+                                </span>
+                            </div>
+                            <div className="flex items-center justify-between text-emerald-300">
+                                <span>Down Payment Now</span>
+                                <span className="text-base font-extrabold">
+                                    {formatCurrency(downPayment)}
+                                </span>
+                            </div>
+                            <div className="pt-2 border-t border-white/15 flex items-center justify-between text-slate-200">
+                                <span>Remaining Unit Balance</span>
+                                <span className="font-extrabold">
+                                    {formatCurrency(remainingBalance)}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                            <button
+                                type="button"
+                                onClick={handleGoToResults}
+                                disabled={submitting}
+                                className="px-4 py-2.5 rounded-xl border border-gray-200 text-gray-700 font-bold hover:bg-gray-50 transition"
+                            >
+                                &larr; Back to Units
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={submitting}
+                                className="px-6 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                                {submitting
+                                    ? "Submitting..."
+                                    : `Submit ${formatCurrency(downPayment)} ${paymentOption === "full" ? "Full Payment" : "Down Payment"}`}
+                            </button>
+                        </div>
+                    </form>
+                </section>
+            )}
+        </div>
+    );
+}
