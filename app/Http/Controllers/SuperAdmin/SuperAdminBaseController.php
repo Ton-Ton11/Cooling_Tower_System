@@ -112,17 +112,86 @@ abstract class SuperAdminBaseController extends Controller
     {
         $payload = $request->all();
 
+        $audienceType = $payload['audience_type'] ?? null;
+
+        if (! $audienceType) {
+            if (! empty($payload['target_user_ids']) && is_array($payload['target_user_ids'])) {
+                $audienceType = 'users';
+            } elseif (! empty($payload['target_role_ids']) && is_array($payload['target_role_ids'])) {
+                $audienceType = 'roles';
+            }
+        }
+
         if (! array_key_exists('target_role_id', $payload)) {
             $targetRole = $payload['target_role'] ?? null;
 
-            if ($targetRole === 'All Staff' || $targetRole === null || $targetRole === '') {
+            if ($targetRole === 'All Staff' || $targetRole === 'Everyone' || $targetRole === null || $targetRole === '') {
                 $payload['target_role_id'] = null;
             } elseif ($targetRole) {
                 $payload['target_role_id'] = array_search($targetRole, self::ROLE_LABELS, true) ?: null;
             }
         }
 
+        if (! $audienceType) {
+            $audienceType = ! empty($payload['target_role_id']) ? 'roles' : 'all';
+        }
+
+        $payload['audience_type'] = in_array($audienceType, ['all', 'roles', 'users'], true) ? $audienceType : 'all';
+
+        if ($payload['audience_type'] === 'roles') {
+            $roleIds = $payload['target_role_ids'] ?? (! empty($payload['target_role_id']) ? [(int) $payload['target_role_id']] : []);
+            $roleIds = array_values(array_unique(array_map('intval', is_array($roleIds) ? $roleIds : [])));
+            $payload['target_role_ids'] = $roleIds;
+            $payload['target_role_id'] = count($roleIds) === 1 ? $roleIds[0] : null;
+            $payload['target_user_ids'] = null;
+        } elseif ($payload['audience_type'] === 'users') {
+            $userIds = array_values(array_unique(array_map('intval', is_array($payload['target_user_ids'] ?? null) ? $payload['target_user_ids'] : [])));
+            $payload['target_user_ids'] = $userIds;
+            $payload['target_role_ids'] = null;
+            $payload['target_role_id'] = null;
+        } else {
+            $payload['target_role_id'] = null;
+            $payload['target_role_ids'] = null;
+            $payload['target_user_ids'] = null;
+        }
+
         return $payload;
+    }
+
+    protected function validateAndInsertAnnouncement(Request $request): array
+    {
+        $payload = $this->normalizeAnnouncementPayload($request);
+
+        $validated = validator($payload, [
+            'title'             => ['required', 'string', 'max:255'],
+            'message'           => ['required', 'string'],
+            'audience_type'     => ['required', 'in:all,roles,users'],
+            'target_role_id'    => ['nullable', \Illuminate\Validation\Rule::in(array_keys(self::ROLE_LABELS))],
+            'target_role_ids'   => ['nullable', 'array'],
+            'target_role_ids.*' => ['integer', \Illuminate\Validation\Rule::in(array_keys(self::ROLE_LABELS))],
+            'target_user_ids'   => ['nullable', 'array'],
+            'target_user_ids.*' => ['integer', 'exists:users,user_id'],
+        ])->validate();
+
+        $insert = [
+            'created_by'     => (int) $request->user()->user_id,
+            'title'          => $validated['title'],
+            'message'        => $validated['message'],
+            'target_role_id' => $validated['target_role_id'] ?? null,
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('announcements', 'audience_type')) {
+            $insert['audience_type'] = $validated['audience_type'];
+            $insert['target_role_ids'] = ! empty($validated['target_role_ids']) ? json_encode($validated['target_role_ids']) : null;
+            $insert['target_user_ids'] = ! empty($validated['target_user_ids']) ? json_encode($validated['target_user_ids']) : null;
+        }
+
+        $id = DB::table('announcements')->insertGetId($insert);
+        \App\Services\AnnouncementReadService::markAsRead((int) $request->user()->user_id, [$id]);
+
+        return [$id, $validated];
     }
 
     protected function normalizeSparePartPayload(Request $request): array
@@ -571,22 +640,32 @@ abstract class SuperAdminBaseController extends Controller
 
     protected function announcementsBaseQuery()
     {
+        $cols = [
+            'announcements.id',
+            'announcements.created_by',
+            'announcements.title',
+            'announcements.message',
+            'announcements.target_role_id',
+            'announcements.created_at',
+            'announcements.updated_at',
+            'creators.given_name as creator_given_name',
+            'creators.middle_name as creator_middle_name',
+            'creators.last_name as creator_last_name',
+            'creators.profile_photo_path as creator_profile_photo_path',
+            'creators.role_id as creator_role_id',
+            'roles.role_name',
+        ];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('announcements', 'audience_type')) {
+            $cols[] = 'announcements.audience_type';
+            $cols[] = 'announcements.target_role_ids';
+            $cols[] = 'announcements.target_user_ids';
+        }
+
         return DB::table('announcements')
             ->join('users as creators', 'creators.user_id', '=', 'announcements.created_by')
             ->leftJoin('roles', 'roles.role_id', '=', 'announcements.target_role_id')
-            ->select([
-                'announcements.id',
-                'announcements.created_by',
-                'announcements.title',
-                'announcements.message',
-                'announcements.target_role_id',
-                'announcements.created_at',
-                'announcements.updated_at',
-                'creators.given_name as creator_given_name',
-                'creators.middle_name as creator_middle_name',
-                'creators.last_name as creator_last_name',
-                'roles.role_name',
-            ]);
+            ->select($cols);
     }
 
     protected function activityLogsBaseQuery()
@@ -2088,17 +2167,50 @@ abstract class SuperAdminBaseController extends Controller
     {
         return $rows->map(function ($row) {
             $targetRoleId = $row->target_role_id !== null ? (int) $row->target_role_id : null;
+            $audienceType = $row->audience_type ?? ($targetRoleId ? 'roles' : 'all');
+            $targetRoleIds = is_string($row->target_role_ids ?? null)
+                ? (json_decode($row->target_role_ids, true) ?: [])
+                : ($row->target_role_ids ?? ($targetRoleId ? [$targetRoleId] : []));
+            $targetUserIds = is_string($row->target_user_ids ?? null)
+                ? (json_decode($row->target_user_ids, true) ?: [])
+                : ($row->target_user_ids ?? []);
+
+            if ($audienceType === 'users' && ! empty($targetUserIds)) {
+                $targetLabel = count($targetUserIds) . ' Specific ' . (count($targetUserIds) === 1 ? 'User' : 'Users');
+            } elseif ($audienceType === 'roles' && ! empty($targetRoleIds)) {
+                $names = array_filter(array_map(fn ($rid) => self::ROLE_LABELS[(int) $rid] ?? null, $targetRoleIds));
+                $targetLabel = ! empty($names) ? implode(', ', $names) : 'Selected Roles';
+            } elseif ($targetRoleId) {
+                $targetLabel = self::ROLE_LABELS[$targetRoleId] ?? $row->role_name;
+            } else {
+                $targetLabel = 'Everyone';
+            }
+
+            $avatarUrl = null;
+            if (! empty($row->creator_profile_photo_path)) {
+                $p = $row->creator_profile_photo_path;
+                if (str_starts_with($p, 'http://') || str_starts_with($p, 'https://')) {
+                    $avatarUrl = $p;
+                } elseif (\Illuminate\Support\Facades\File::exists(public_path(ltrim($p, '/')))) {
+                    $avatarUrl = '/profile/avatar/' . basename($p);
+                }
+            }
 
             return [
-                'id' => (int) $row->id,
-                'created_by' => (int) $row->created_by,
-                'created_by_name' => $this->formatName($row->creator_given_name, $row->creator_middle_name, $row->creator_last_name),
-                'title' => $row->title,
-                'message' => $row->message,
-                'target_role_id' => $targetRoleId,
-                'target_role' => $targetRoleId ? (self::ROLE_LABELS[$targetRoleId] ?? $row->role_name) : 'All Staff',
-                'created_at' => $row->created_at,
-                'updated_at' => $row->updated_at,
+                'id'                    => (int) $row->id,
+                'created_by'            => (int) $row->created_by,
+                'created_by_name'       => $this->formatName($row->creator_given_name, $row->creator_middle_name, $row->creator_last_name),
+                'created_by_role'       => self::ROLE_LABELS[(int) ($row->creator_role_id ?? 0)] ?? 'Staff',
+                'created_by_avatar_url' => $avatarUrl,
+                'title'                 => $row->title,
+                'message'               => $row->message,
+                'audience_type'         => $audienceType,
+                'target_role_id'        => $targetRoleId,
+                'target_role_ids'       => array_map('intval', $targetRoleIds),
+                'target_user_ids'       => array_map('intval', $targetUserIds),
+                'target_role'           => $targetLabel,
+                'created_at'            => $row->created_at,
+                'updated_at'            => $row->updated_at,
             ];
         })->values();
     }

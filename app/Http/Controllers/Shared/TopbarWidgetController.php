@@ -9,6 +9,7 @@ use App\Models\ServiceForecast;
 use App\Models\TechnicianCertification;
 use App\Models\User;
 use App\Services\ForecastingService;
+use App\Services\NotificationCenterService;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\JsonResponse;
@@ -19,7 +20,8 @@ use Illuminate\Support\Facades\Schema;
 class TopbarWidgetController extends Controller
 {
     public function __construct(
-        protected ForecastingService $forecastingService
+        protected ForecastingService $forecastingService,
+        protected NotificationCenterService $notificationCenterService
     ) {}
 
     protected function ensureWidgetTablesExist(): void
@@ -77,7 +79,7 @@ class TopbarWidgetController extends Controller
         $clearedUntilId = (int) ($readRow?->messages_cleared_until_id ?? 0);
 
         // 1. Build Notifications (for both Customers and Employees, including Head Technician)
-        $notifications = $this->buildNotificationsForUser($userId, $effectiveRoleId, $isHeadTech, $lastReadAt);
+        $notifications = $this->notificationCenterService->buildForUser($user);
         $unreadNotificationsCount = collect($notifications)->where('unread', true)->count();
 
         // If Customer, only return notifications (no messages or employee calendar)
@@ -117,6 +119,7 @@ class TopbarWidgetController extends Controller
                 'staff_messages.is_read',
                 'staff_messages.created_at',
                 'senders.role_id as sender_role_id',
+                'senders.profile_photo_path as sender_profile_photo_path',
                 'sender_roles.role_name as sender_role',
                 DB::raw("TRIM(CONCAT_WS(' ', senders.given_name, senders.last_name)) as sender_name"),
                 DB::raw("TRIM(CONCAT_WS(' ', recipients.given_name, recipients.last_name)) as recipient_name"),
@@ -131,12 +134,23 @@ class TopbarWidgetController extends Controller
                     ? 'Head Technician'
                     : ($m->sender_role ?: 'Staff');
 
+                $senderAvatarUrl = null;
+                if (! empty($m->sender_profile_photo_path)) {
+                    $p = $m->sender_profile_photo_path;
+                    if (str_starts_with($p, 'http://') || str_starts_with($p, 'https://')) {
+                        $senderAvatarUrl = $p;
+                    } elseif (\Illuminate\Support\Facades\File::exists(public_path(ltrim($p, '/')))) {
+                        $senderAvatarUrl = '/profile/avatar/' . basename($p);
+                    }
+                }
+
                 return [
-                    'message_id'     => (int) $m->message_id,
-                    'sender_id'      => (int) $m->sender_id,
-                    'sender_name'    => $m->sender_name ?: 'Staff Member',
-                    'sender_role'    => $senderRoleLabel,
-                    'recipient_id'   => $m->recipient_id ? (int) $m->recipient_id : null,
+                    'message_id'        => (int) $m->message_id,
+                    'sender_id'         => (int) $m->sender_id,
+                    'sender_name'       => $m->sender_name ?: 'Staff Member',
+                    'sender_role'       => $senderRoleLabel,
+                    'sender_avatar_url' => $senderAvatarUrl,
+                    'recipient_id'      => $m->recipient_id ? (int) $m->recipient_id : null,
                     'recipient_name' => $m->recipient_name ?: 'All Employees',
                     'subject'        => $m->subject ?: 'Operations Update',
                     'body'           => $m->body,
@@ -302,6 +316,115 @@ class TopbarWidgetController extends Controller
     }
 
     /**
+     * Mark a single notification as read for the current user.
+     */
+    public function markOneNotificationRead(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            abort(401);
+        }
+
+        $validated = $request->validate([
+            'id' => ['required', 'string', 'max:191'],
+        ]);
+
+        $this->ensureWidgetTablesExist();
+        $userId = (int) $user->user_id;
+        $notifKey = $validated['id'];
+        $now = now();
+
+        if (Schema::hasTable('user_notification_states')) {
+            DB::table('user_notification_states')->updateOrInsert(
+                ['user_id' => $userId, 'notification_key' => $notifKey],
+                ['read_at' => $now, 'updated_at' => $now, 'created_at' => $now]
+            );
+        }
+
+        if (str_starts_with($notifKey, 'db_notif_') && Schema::hasTable('notifications')) {
+            $uuid = substr($notifKey, strlen('db_notif_'));
+            DB::table('notifications')
+                ->where('id', $uuid)
+                ->where('notifiable_id', $userId)
+                ->whereNull('read_at')
+                ->update(['read_at' => $now]);
+        }
+
+        if (str_starts_with($notifKey, 'ann_')) {
+            $annId = (int) substr($notifKey, strlen('ann_'));
+            if ($annId > 0) {
+                \App\Services\AnnouncementReadService::markAsRead($userId, [$annId]);
+            }
+        }
+
+        return response()->json(['status' => 'ok', 'id' => $notifKey]);
+    }
+
+    /**
+     * Delete (dismiss) a single notification for the current user.
+     */
+    public function deleteNotification(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            abort(401);
+        }
+
+        $validated = $request->validate([
+            'id' => ['required', 'string', 'max:191'],
+        ]);
+
+        $this->ensureWidgetTablesExist();
+        $userId = (int) $user->user_id;
+        $notifKey = $validated['id'];
+        $now = now();
+
+        if (Schema::hasTable('user_notification_states')) {
+            DB::table('user_notification_states')->updateOrInsert(
+                ['user_id' => $userId, 'notification_key' => $notifKey],
+                ['deleted_at' => $now, 'read_at' => $now, 'updated_at' => $now, 'created_at' => $now]
+            );
+        }
+
+        if (str_starts_with($notifKey, 'db_notif_') && Schema::hasTable('notifications')) {
+            $uuid = substr($notifKey, strlen('db_notif_'));
+            DB::table('notifications')
+                ->where('id', $uuid)
+                ->where('notifiable_id', $userId)
+                ->delete();
+        }
+
+        return response()->json(['status' => 'ok', 'id' => $notifKey]);
+    }
+
+    /**
+     * List selectable announcement recipients (specific users) for authorized staff.
+     */
+    public function announcementRecipients(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! in_array((int) $user->role_id, [1, 2, 3, 4], true)) {
+            abort(403, 'Unauthorized.');
+        }
+
+        $users = User::with('role')
+            ->where('is_active', true)
+            ->orderBy('role_id')
+            ->orderBy('given_name')
+            ->get()
+            ->map(fn (User $u) => [
+                'user_id'           => (int) $u->user_id,
+                'name'              => $u->name,
+                'role_id'           => (int) $u->role_id,
+                'role_name'         => $u->role?->role_name ?? (NotificationCenterService::ROLE_LABELS[(int) $u->role_id] ?? 'User'),
+                'profile_photo_url' => $u->profile_photo_url,
+            ])
+            ->values();
+
+        return response()->json(['data' => $users]);
+    }
+
+    /**
      * Mark all notifications as read for the current user.
      */
     public function markNotificationsRead(Request $request): JsonResponse
@@ -313,17 +436,30 @@ class TopbarWidgetController extends Controller
 
         $this->ensureWidgetTablesExist();
         $userId = (int) $user->user_id;
+        $now = now();
 
         DB::table('user_notification_reads')->updateOrInsert(
             ['user_id' => $userId],
-            ['last_read_at' => now(), 'updated_at' => now(), 'created_at' => now()]
+            ['last_read_at' => $now, 'updated_at' => $now, 'created_at' => $now]
         );
 
         if (Schema::hasTable('notifications')) {
             DB::table('notifications')
                 ->where('notifiable_id', $userId)
                 ->whereNull('read_at')
-                ->update(['read_at' => now()]);
+                ->update(['read_at' => $now]);
+        }
+
+        if (Schema::hasTable('user_notification_states')) {
+            $current = $this->notificationCenterService->buildForUser($user);
+            foreach ($current as $item) {
+                if (! empty($item['unread'])) {
+                    DB::table('user_notification_states')->updateOrInsert(
+                        ['user_id' => $userId, 'notification_key' => $item['id']],
+                        ['read_at' => $now, 'updated_at' => $now, 'created_at' => $now]
+                    );
+                }
+            }
         }
 
         return response()->json(['status' => 'ok']);

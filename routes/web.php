@@ -1003,6 +1003,7 @@ Route::prefix('customer')
             Route::post('/item-orders', 'store')->name('item-orders.store');
             Route::post('/item-orders/{orderId}/complete-payment', 'completePayment')->name('item-orders.complete-payment');
             Route::post('/item-orders/{orderId}/fulfillment', 'selectFulfillment')->name('item-orders.fulfillment');
+            Route::match(['post', 'patch'], '/item-orders/{orderId}/cancel', 'cancel')->name('item-orders.cancel');
         });
 
         Route::controller(ReceiptController::class)->group(function () {
@@ -1080,6 +1081,9 @@ Route::middleware(['auth'])
         Route::post('/messages/mark-read', 'markMessagesRead')->name('messages.read');
         Route::post('/messages/clear', 'clearMessages')->name('messages.clear');
         Route::post('/notifications/mark-read', 'markNotificationsRead')->name('notifications.read');
+        Route::post('/notifications/mark-one-read', 'markOneNotificationRead')->name('notifications.read_one');
+        Route::post('/notifications/delete', 'deleteNotification')->name('notifications.delete');
+        Route::get('/announcement-recipients', 'announcementRecipients')->name('announcements.recipients');
     });
 
 // ══════════════════════════════════════════════════════════════════

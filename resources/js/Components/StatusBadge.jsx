@@ -101,9 +101,59 @@ const cfg = {
     "No Warranty / N/A": SLATE,
 };
 
-function StatusBadge({ status }) {
+const VIOLET = { bg: "#F0EBFD", text: "#5B3FC0", border: "#DDD3F7", dot: "#6D4FD1" };
+
+function StatusBadge({ status, variant = "default" }) {
     const isSigned = typeof status === "string" && status.startsWith("Signed by ");
     const c = isSigned ? GREEN : (cfg[status] ?? SLATE);
+
+    // "soft": consistent enterprise palette (Pending amber, Approved blue,
+    // In-Progress violet, Completed green, Cancelled red, Paid green, Free gray).
+    if (variant === "soft") {
+        const softOverrides = {
+            "In-Progress": VIOLET,
+            "In-progress": VIOLET,
+            Free: SLATE,
+        };
+        const s = softOverrides[status] ?? c;
+        return (
+            <span
+                style={{
+                    background: s.bg,
+                    color: s.text,
+                    border: `1px solid ${s.border}`,
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap"
+            >
+                <span
+                    style={{ background: s.dot }}
+                    className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                />
+                {status}
+            </span>
+        );
+    }
+
+    // "subtle": calm neutral pill; only the small dot keeps the status color.
+    if (variant === "subtle") {
+        return (
+            <span
+                style={{
+                    background: "#F8FAFC",
+                    color: "#334155",
+                    border: "1px solid #E2E8F0",
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium whitespace-nowrap"
+            >
+                <span
+                    style={{ background: c.dot }}
+                    className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                />
+                {status}
+            </span>
+        );
+    }
+
     return (
         <span
             style={{

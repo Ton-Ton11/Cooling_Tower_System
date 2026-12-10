@@ -16,14 +16,8 @@ class AnnouncementReadService
             return 0;
         }
 
+        $hasAudienceCols = Schema::hasColumn('announcements', 'audience_type');
         $query = DB::table('announcements');
-
-        if ($roleId === 6) {
-            $query->where(function ($q) {
-                $q->whereNull('announcements.target_role_id')
-                    ->orWhere('announcements.target_role_id', 6);
-            });
-        }
 
         if ($userId > 0 && Schema::hasTable('announcement_reads')) {
             $query->whereNotExists(function ($sub) use ($userId) {
@@ -34,7 +28,10 @@ class AnnouncementReadService
             });
         }
 
-        return (int) $query->count();
+        $notifService = app(NotificationCenterService::class);
+        $rows = $query->get();
+
+        return $rows->filter(fn ($row) => $notifService->isAnnouncementVisibleToUser($row, $userId, $roleId, $hasAudienceCols))->count();
     }
 
     /**

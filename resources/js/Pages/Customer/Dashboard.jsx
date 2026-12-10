@@ -409,6 +409,7 @@ export default function CustomerDashboard() {
                 addToast={addToast}
                 currentUser={effectiveUser}
                 onNavigate={onNavigate}
+                onScheduleReplacement={(order) => handleScheduleSparePartReplacement(order, onNavigate)}
                 onDataChanged={handleDataChanged}
             />
         ),

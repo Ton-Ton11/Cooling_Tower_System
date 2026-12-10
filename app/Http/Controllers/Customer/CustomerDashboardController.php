@@ -306,37 +306,59 @@ class CustomerDashboardController extends Controller
      */
     public function announcementsIndex(Request $request): JsonResponse
     {
+        $userId = (int) $request->user()->user_id;
+        $notifService = app(\App\Services\NotificationCenterService::class);
+        $hasAudienceCols = \Illuminate\Support\Facades\Schema::hasColumn('announcements', 'audience_type');
+
+        $cols = [
+            'announcements.id',
+            'announcements.created_by',
+            'announcements.title',
+            'announcements.message',
+            'announcements.target_role_id',
+            'announcements.created_at',
+            'announcements.updated_at',
+            DB::raw("TRIM(CONCAT_WS(' ', creators.given_name, creators.middle_name, creators.last_name)) as author_name"),
+            'creators.profile_photo_path as creator_profile_photo_path',
+            'roles.role_name',
+        ];
+        if ($hasAudienceCols) {
+            $cols[] = 'announcements.audience_type';
+            $cols[] = 'announcements.target_role_ids';
+            $cols[] = 'announcements.target_user_ids';
+        }
+
         $announcements = DB::table('announcements')
             ->join('users as creators', 'creators.user_id', '=', 'announcements.created_by')
             ->leftJoin('roles', 'roles.role_id', '=', 'announcements.target_role_id')
-            ->where(function ($query) {
-                $query->whereNull('announcements.target_role_id')
-                    ->orWhere('announcements.target_role_id', 6);
-            })
-            ->select([
-                'announcements.id',
-                'announcements.created_by',
-                'announcements.title',
-                'announcements.message',
-                'announcements.target_role_id',
-                'announcements.created_at',
-                'announcements.updated_at',
-                DB::raw("TRIM(CONCAT_WS(' ', creators.given_name, creators.middle_name, creators.last_name)) as author_name"),
-                'roles.role_name',
-            ])
+            ->select($cols)
             ->orderByDesc('announcements.created_at')
             ->get()
+            ->filter(fn ($row) => $notifService->isAnnouncementVisibleToUser($row, $userId, 6, $hasAudienceCols))
             ->map(function ($row) {
+                $avatarUrl = null;
+                if (! empty($row->creator_profile_photo_path)) {
+                    $p = $row->creator_profile_photo_path;
+                    if (str_starts_with($p, 'http://') || str_starts_with($p, 'https://')) {
+                        $avatarUrl = $p;
+                    } elseif (\Illuminate\Support\Facades\File::exists(public_path(ltrim($p, '/')))) {
+                        $avatarUrl = '/profile/avatar/' . basename($p);
+                    }
+                }
+
                 return [
                     'id' => (int) $row->id,
                     'title' => $row->title,
                     'message' => $row->message,
                     'target_role' => $row->role_name ?? 'All Staff & Customers',
                     'author' => $row->author_name,
+                    'created_by_name' => $row->author_name,
+                    'created_by_avatar_url' => $avatarUrl,
                     'created_at' => $row->created_at,
                     'updated_at' => $row->updated_at,
                 ];
-            });
+            })
+            ->values();
 
         \App\Services\AnnouncementReadService::markAsRead(
             (int) $request->user()->user_id,

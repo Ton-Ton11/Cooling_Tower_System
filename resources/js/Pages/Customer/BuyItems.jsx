@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import StatusBadge from "../../Components/StatusBadge";
-import ReceiptActionButton from "../../Components/ReceiptActionButton";
 import GcashPaymentCard, { OFFICIAL_GCASH_NUMBER } from "../../Components/GcashPaymentCard";
 import Modal from "../../Components/Modal";
+import {
+    CustomerItemOrderCard,
+    ItemOrderCancelDialog,
+    ItemOrderReceiptModal,
+    ItemOrderSettleModal,
+    formatItemOrderCountdown,
+} from "../../Components/CustomerItemOrderParts";
 import {
     CUSTOMER_ENDPOINTS,
     extractErrorMessage,
     formatCurrency,
-    formatDateTime,
 } from "../../utils/superAdmin";
 
 const CATEGORY_TABS = [
@@ -47,19 +52,20 @@ export default function BuyItems({
     const [receiptFile, setReceiptFile] = useState(null);
     const [receiptPreview, setReceiptPreview] = useState(null);
     const [notes, setNotes] = useState("");
-    const [copied, setCopied] = useState(false);
     const [submitting, setSubmitting] = useState(false);
 
-    // Incomplete Payment Settlement Modal
-    const [settleOrder, setSettleOrder] = useState(null);
-    const [settleAmount, setSettleAmount] = useState("");
-    const [settleRef, setSettleRef] = useState("");
-    const [settleSenderName, setSettleSenderName] = useState("");
-    const [settleSenderNumber, setSettleSenderNumber] = useState("");
-    const [settleReceiptFile, setSettleReceiptFile] = useState(null);
-    const [settling, setSettling] = useState(false);
+    // Pickup Reservation Confirmation Dialog
+    const [confirmReserveOpen, setConfirmReserveOpen] = useState(false);
+    const reserveConfirmDialogRef = useRef(null);
+    const reserveConfirmBtnRef = useRef(null);
+    const reserveConfirmTitleId = useId();
 
-    // Fulfillment & Receipt State
+    // Cancel Reservation Dialog
+    const [cancelOrderTarget, setCancelOrderTarget] = useState(null);
+    const [cancellingOrder, setCancellingOrder] = useState(false);
+
+    // Incomplete Payment Settlement & Receipt Modals
+    const [settleOrder, setSettleOrder] = useState(null);
     const [fulfillmentSubmittingId, setFulfillmentSubmittingId] = useState(null);
     const [receiptModalOrder, setReceiptModalOrder] = useState(null);
 
@@ -177,10 +183,22 @@ export default function BuyItems({
 
     const closeOrderModal = () => {
         if (submitting) return;
+        setConfirmReserveOpen(false);
         setSelectedItem(null);
         setReceiptFile(null);
         setReceiptPreview(null);
     };
+
+    useEffect(() => {
+        const dialog = reserveConfirmDialogRef.current;
+        if (!dialog) return;
+        if (confirmReserveOpen && !dialog.open) {
+            dialog.showModal();
+            reserveConfirmBtnRef.current?.focus();
+        } else if (!confirmReserveOpen && dialog.open) {
+            dialog.close();
+        }
+    }, [confirmReserveOpen]);
 
     const maxSelectableQty = useMemo(() => {
         if (!selectedItem) return 1;
@@ -220,10 +238,42 @@ export default function BuyItems({
         }
     };
 
-    const handleCopyGcash = () => {
-        navigator.clipboard.writeText((gcashInfo.account_number || "09178777670").replace(/[^0-9]/g, ""));
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+    const executeOrderSubmission = async () => {
+        if (!selectedItem || submitting) return;
+
+        setSubmitting(true);
+        const fd = new FormData();
+        fd.append("item_id", selectedItem.item_id);
+        fd.append("quantity", quantity);
+        if (selectedItem.item_category === "spare_part") {
+            fd.append("technician_consulted_acknowledged", "1");
+        }
+        if (notes.trim()) fd.append("notes", notes.trim());
+
+        if (requiresGcash) {
+            fd.append("amount_paid", Number(amountPaid).toFixed(2));
+            fd.append("reference_number", refNumber.trim());
+            if (senderName.trim()) fd.append("sender_name", senderName.trim());
+            if (senderNumber.trim()) fd.append("sender_number", senderNumber.trim());
+            if (receiptFile) fd.append("receipt_image", receiptFile);
+        }
+
+        try {
+            const { data } = await window.axios.post(CUSTOMER_ENDPOINTS.storeItemOrder, fd, {
+                headers: { "Content-Type": "multipart/form-data" },
+            });
+            addToast(data?.message || "Order placed!", "success");
+            setConfirmReserveOpen(false);
+            setSelectedItem(null);
+            await fetchData(false);
+            setActiveSection("orders");
+            onDataChanged?.();
+        } catch (error) {
+            setConfirmReserveOpen(false);
+            addToast(extractErrorMessage(error, "Unable to place item order."), "error");
+        } finally {
+            setSubmitting(false);
+        }
     };
 
     const handleSubmitOrder = async (e) => {
@@ -249,90 +299,28 @@ export default function BuyItems({
                 addToast("Enter a valid GCash reference number (5–13 characters).", "error");
                 return;
             }
-        }
-
-        setSubmitting(true);
-        const fd = new FormData();
-        fd.append("item_id", selectedItem.item_id);
-        fd.append("quantity", quantity);
-        if (selectedItem.item_category === "spare_part") {
-            fd.append("technician_consulted_acknowledged", "1");
-        }
-        if (notes.trim()) fd.append("notes", notes.trim());
-
-        if (requiresGcash) {
-            fd.append("amount_paid", Number(amountPaid).toFixed(2));
-            fd.append("reference_number", refNumber.trim());
-            if (senderName.trim()) fd.append("sender_name", senderName.trim());
-            if (senderNumber.trim()) fd.append("sender_number", senderNumber.trim());
-            if (receiptFile) fd.append("receipt_image", receiptFile);
-        }
-
-        try {
-            const { data } = await window.axios.post(CUSTOMER_ENDPOINTS.storeItemOrder, fd, {
-                headers: { "Content-Type": "multipart/form-data" },
-            });
-            addToast(data?.message || "Order placed!", "success");
-            setSelectedItem(null);
-            await fetchData(false);
-            setActiveSection("orders");
-            onDataChanged?.();
-        } catch (error) {
-            addToast(extractErrorMessage(error, "Unable to place item order."), "error");
-        } finally {
-            setSubmitting(false);
-        }
-    };
-
-    const openSettleModal = (order) => {
-        setSettleOrder(order);
-        const minNeeded = Math.max(Number(order.down_payment_amount || 0), Number(order.amount_paid || 0));
-        setSettleAmount(minNeeded.toFixed(2));
-        setSettleRef("");
-        setSettleSenderName(order.sender_name || currentUser?.full_name || "");
-        setSettleSenderNumber(order.sender_number || currentUser?.contact_number || "");
-        setSettleReceiptFile(null);
-    };
-
-    const handleSettleSubmit = async (e) => {
-        e.preventDefault();
-        if (!settleOrder || settling) return;
-        const minDown = Number(settleOrder.down_payment_amount || 0);
-        const total = Number(settleOrder.total_amount || 0);
-        const numericPaid = Number(settleAmount);
-
-        if (!Number.isFinite(numericPaid) || numericPaid < minDown - 0.009 || numericPaid > total + 0.009) {
-            addToast(`Enter a valid GCash payment between ${formatCurrency(minDown)} and ${formatCurrency(total)}.`, "error");
-            return;
-        }
-        if (settleRef.trim().length < 5 || settleRef.trim().length > 13) {
-            addToast("Enter a valid GCash reference number (5–13 characters).", "error");
+            await executeOrderSubmission();
             return;
         }
 
-        setSettling(true);
-        const fd = new FormData();
-        fd.append("amount_paid", numericPaid.toFixed(2));
-        fd.append("reference_number", settleRef.trim());
-        if (settleSenderName.trim()) fd.append("sender_name", settleSenderName.trim());
-        if (settleSenderNumber.trim()) fd.append("sender_number", settleSenderNumber.trim());
-        if (settleReceiptFile) fd.append("receipt_image", settleReceiptFile);
+        setConfirmReserveOpen(true);
+    };
 
+    const handleConfirmCancelReservation = async (order) => {
+        if (!order || cancellingOrder) return;
+        setCancellingOrder(true);
         try {
-            const { data } = await window.axios.post(
-                CUSTOMER_ENDPOINTS.completeItemOrderPayment(settleOrder.order_id),
-                fd,
-                { headers: { "Content-Type": "multipart/form-data" } }
+            const { data } = await window.axios.patch(
+                CUSTOMER_ENDPOINTS.cancelItemOrder(order.order_id)
             );
-            addToast(data?.message || "Payment submitted!", "success");
-            setSettleOrder(null);
+            addToast(data?.message || "Pickup reservation cancelled.", "success");
+            setCancelOrderTarget(null);
             await fetchData(false);
             onDataChanged?.();
         } catch (error) {
-            addToast(extractErrorMessage(error, "Unable to settle payment."), "error");
-            fetchData(false);
+            addToast(extractErrorMessage(error, "Unable to cancel reservation."), "error");
         } finally {
-            setSettling(false);
+            setCancellingOrder(false);
         }
     };
 
@@ -357,50 +345,6 @@ export default function BuyItems({
         } finally {
             setFulfillmentSubmittingId(null);
         }
-    };
-
-    const handlePrintReceipt = (order) => {
-        const win = window.open("", "_blank", "width=520,height=680");
-        if (!win) return;
-        win.document.write(`
-            <html>
-                <head>
-                    <title>Receipt ${order.receipt_reference_number || `#${order.order_id}`}</title>
-                    <style>
-                        body { font-family: Arial, sans-serif; padding: 28px; color: #0f172a; }
-                        .box { border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; max-width: 440px; margin: 0 auto; }
-                        h2 { margin: 0 0 4px; font-size: 18px; }
-                        .sub { color: #64748b; font-size: 12px; margin-bottom: 18px; }
-                        .row { display: flex; justify-content: space-between; font-size: 13px; padding: 7px 0; border-bottom: 1px dashed #e2e8f0; }
-                        .row strong { color: #0f172a; }
-                        .total { font-size: 16px; font-weight: 800; color: #15803d; border-bottom: none; padding-top: 12px; }
-                    </style>
-                </head>
-                <body>
-                    <div class="box">
-                        <h2>Cooling Tower Airconditioning Services</h2>
-                        <div class="sub">Official Item Purchase Receipt</div>
-                        <div class="row"><span>Reference No.</span><strong>${order.receipt_reference_number || "—"}</strong></div>
-                        <div class="row"><span>Transaction Date</span><strong>${order.transaction_date_formatted || formatDateTime(order.transaction_date)}</strong></div>
-                        <div class="row"><span>Confirmed By</span><strong>${order.confirmed_by_name || "Admin Assistant"}</strong></div>
-                        <div class="row"><span>Item</span><strong>${order.item_name}</strong></div>
-                        <div class="row"><span>Quantity</span><strong>${order.quantity} ${order.unit || "pc"}</strong></div>
-                        <div class="row"><span>Unit Price</span><strong>${formatCurrency(order.unit_price)}</strong></div>
-                        <div class="row total"><span>Total Paid</span><span>${formatCurrency(order.total_amount)}</span></div>
-                    </div>
-                    <script>window.onload = () => window.print();</script>
-                </body>
-            </html>
-        `);
-        win.document.close();
-    };
-
-    const formatCountdown = (deadlineIso) => {
-        if (!deadlineIso) return "00:00";
-        const secs = Math.max(0, Math.floor((new Date(deadlineIso).getTime() - nowMs) / 1000));
-        const m = String(Math.floor(secs / 60)).padStart(2, "0");
-        const s = String(secs % 60).padStart(2, "0");
-        return `${m}:${s}`;
     };
 
     return (
@@ -463,7 +407,7 @@ export default function BuyItems({
                             <>
                                 Order #{actionableOrders[0].order_id} ({actionableOrders[0].item_name}) needs payment settlement within{" "}
                                 <strong className="font-mono text-red-700">
-                                    {formatCountdown(actionableOrders[0].payment_deadline_at)}
+                                    {formatItemOrderCountdown(actionableOrders[0].payment_deadline_at, nowMs)}
                                 </strong>
                                 .
                             </>
@@ -667,171 +611,18 @@ export default function BuyItems({
                             </button>
                         </div>
                     ) : (
-                        orders.map((order) => {
-                            const isSparePart = order.item_category === "spare_part";
-                            const isPaymentIncomplete = order.order_status === "Payment Incomplete";
-                            const canChooseFulfillment =
-                                isSparePart &&
-                                order.payment_review_status === "Sufficient" &&
-                                order.order_status === "Awaiting Fulfillment Choice";
-                            const isCompleted = order.order_status === "Completed";
-
-                            return (
-                                <div
-                                    key={order.order_id}
-                                    className="bg-white rounded-2xl p-5 border border-[#E2E8F0] space-y-4 shadow-xs"
-                                >
-                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-                                        <div className="space-y-1">
-                                            <div className="flex items-center gap-2 flex-wrap">
-                                                <span className="text-xs font-extrabold text-blue-700 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-md">
-                                                    Order #{order.order_id}
-                                                </span>
-                                                <h3 className="text-base font-extrabold text-[#0F172A]">
-                                                    {order.item_name}
-                                                </h3>
-                                                <StatusBadge status={order.order_status} />
-                                                {order.is_order_base && <StatusBadge status="Order Base" />}
-                                            </div>
-                                            <p className="text-xs text-slate-500">
-                                                Qty: <strong>{order.quantity} {order.unit}</strong> · Total:{" "}
-                                                <strong>{formatCurrency(order.total_amount)}</strong> · Paid:{" "}
-                                                <strong className="text-emerald-700">{formatCurrency(order.amount_paid)}</strong>
-                                                {order.remaining_balance > 0 && (
-                                                    <>
-                                                        {" "}· Balance:{" "}
-                                                        <strong className="text-amber-700">
-                                                            {formatCurrency(order.remaining_balance)}
-                                                        </strong>
-                                                    </>
-                                                )}
-                                            </p>
-                                        </div>
-
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                            {isPaymentIncomplete && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openSettleModal(order)}
-                                                    className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition cursor-pointer"
-                                                >
-                                                    Settle Payment ({formatCountdown(order.payment_deadline_at)})
-                                                </button>
-                                            )}
-
-                                            {Array.isArray(order.receipts) && order.receipts.length > 0 ? (
-                                                <ReceiptActionButton receipts={order.receipts} />
-                                            ) : (
-                                                isCompleted &&
-                                                order.receipt_reference_number && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setReceiptModalOrder(order)}
-                                                        className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition cursor-pointer"
-                                                    >
-                                                        Receipt
-                                                    </button>
-                                                )
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {/* Incomplete Payment Notice */}
-                                    {isPaymentIncomplete && (
-                                        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                            <div>
-                                                <strong>Payment Incomplete:</strong>{" "}
-                                                {order.payment_incomplete_reason || "Please settle the required 50% GCash down payment."}
-                                            </div>
-                                            <span className="font-mono font-extrabold text-red-700 shrink-0">
-                                                Auto-cancels in {formatCountdown(order.payment_deadline_at)}
-                                            </span>
-                                        </div>
-                                    )}
-
-                                    {/* Locked Fulfillment Info while Pending Payment Review */}
-                                    {isSparePart && order.order_status === "Pending Payment Review" && (
-                                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
-                                            Waiting for Admin Assistant payment verification. Fulfillment options (Store Pickup or Technician Replacement) will unlock once confirmed.
-                                        </div>
-                                    )}
-
-                                    {/* Unlocked Post-Confirmation Fulfillment Choice for Spare Parts */}
-                                    {canChooseFulfillment && (
-                                        <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
-                                            <div className="text-xs font-bold text-blue-950">
-                                                Payment Confirmed — Choose Fulfillment Option:
-                                            </div>
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                <button
-                                                    type="button"
-                                                    disabled={fulfillmentSubmittingId === order.order_id}
-                                                    onClick={() => handleSelectFulfillment(order, "pickup")}
-                                                    className="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-blue-400 text-left transition cursor-pointer"
-                                                >
-                                                    <div className="text-xs font-extrabold text-slate-900">
-                                                        Pick Up (Store Pickup)
-                                                    </div>
-                                                    <p className="text-[11px] text-slate-500 mt-1">
-                                                        Pick up at Cooling Tower store and settle any remaining balance on-site.
-                                                    </p>
-                                                </button>
-
-                                                <button
-                                                    type="button"
-                                                    disabled={fulfillmentSubmittingId === order.order_id}
-                                                    onClick={() => handleSelectFulfillment(order, "delivery_replace")}
-                                                    className="p-3.5 rounded-xl bg-white border border-blue-300 hover:border-blue-600 text-left transition cursor-pointer"
-                                                >
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <span className="text-xs font-extrabold text-blue-900">
-                                                            Deliver & Replace by Technician
-                                                        </span>
-                                                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                                            Free Booking Fee
-                                                        </span>
-                                                    </div>
-                                                    <p className="text-[11px] text-slate-600 mt-1">
-                                                        Schedule a Repair / Replacement visit (₱0.00 booking fee waived).
-                                                    </p>
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {/* Ready for Pickup Info */}
-                                    {order.order_status === "Ready for Pickup" && (
-                                        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 flex items-center justify-between flex-wrap gap-2">
-                                            <span>
-                                                <strong>Ready for Store Pickup</strong> ·{" "}
-                                                {order.remaining_balance > 0
-                                                    ? `Remaining balance on pickup: ${formatCurrency(order.remaining_balance)}`
-                                                    : "Fully paid — ready to release at store"}
-                                            </span>
-                                        </div>
-                                    )}
-
-                                    {/* Linked Replacement Booking Info */}
-                                    {order.linked_booking_id && (
-                                        <div className="bg-blue-50/60 border border-blue-100 rounded-xl p-3 text-xs text-blue-900 flex items-center justify-between flex-wrap gap-2">
-                                            <span>
-                                                Linked Replacement Booking: <strong>#{order.linked_booking_id}</strong>
-                                                {order.linked_scheduled_date ? ` · ${order.linked_scheduled_date}` : ""}
-                                            </span>
-                                            {order.linked_booking_status && (
-                                                <StatusBadge status={order.linked_booking_status} />
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {order.order_status === "Cancelled" && order.cancellation_reason && (
-                                        <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800">
-                                            {order.cancellation_reason}
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })
+                        orders.map((order) => (
+                            <CustomerItemOrderCard
+                                key={order.order_id}
+                                order={order}
+                                nowMs={nowMs}
+                                fulfillmentSubmittingId={fulfillmentSubmittingId}
+                                onSettle={(ord) => setSettleOrder(ord)}
+                                onSelectFulfillment={handleSelectFulfillment}
+                                onOpenReceipt={(ord) => setReceiptModalOrder(ord)}
+                                onCancelReservation={(ord) => setCancelOrderTarget(ord)}
+                            />
+                        ))
                     )}
                 </div>
             )}
@@ -839,7 +630,12 @@ export default function BuyItems({
             {/* ══════════════════════════════════════════════════════════════════
                 MODAL: ORDER / BUY ITEM
             ══════════════════════════════════════════════════════════════════ */}
-            <Modal show={!!selectedItem} onClose={closeOrderModal} maxWidth="lg">
+            <Modal
+                show={!!selectedItem}
+                onClose={closeOrderModal}
+                closeable={!submitting && !confirmReserveOpen}
+                maxWidth="lg"
+            >
                 {selectedItem && (
                     <div className="p-6 space-y-5">
                         <div className="flex items-start justify-between border-b border-slate-100 pb-3.5">
@@ -1096,185 +892,107 @@ export default function BuyItems({
             </Modal>
 
             {/* ══════════════════════════════════════════════════════════════════
-                MODAL: SETTLE INCOMPLETE PAYMENT (10-MIN TIMER)
+                DIALOG: CONFIRM STORE PICKUP RESERVATION
             ══════════════════════════════════════════════════════════════════ */}
-            <Modal show={!!settleOrder} onClose={() => !settling && setSettleOrder(null)} maxWidth="md">
-                {settleOrder && (
-                    <form onSubmit={handleSettleSubmit} className="p-6 space-y-4">
-                        <div className="flex items-start justify-between">
-                            <div>
-                                <h3 className="text-base font-extrabold text-slate-900">
-                                    Settle GCash Payment — Order #{settleOrder.order_id}
-                                </h3>
-                                <p className="text-xs text-red-700 font-bold mt-0.5">
-                                    Time remaining: {formatCountdown(settleOrder.payment_deadline_at)}
-                                </p>
-                            </div>
+            <dialog
+                ref={reserveConfirmDialogRef}
+                aria-labelledby={reserveConfirmTitleId}
+                onCancel={(e) => {
+                    if (submitting) {
+                        e.preventDefault();
+                    }
+                }}
+                onClose={(e) => {
+                    e.currentTarget.returnValue = "";
+                    if (!submitting) {
+                        setConfirmReserveOpen(false);
+                    }
+                }}
+                className="w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 shadow-2xl"
+            >
+                {selectedItem && (
+                    <div className="p-6 space-y-4">
+                        <div className="flex items-start justify-between gap-3">
+                            <h1
+                                id={reserveConfirmTitleId}
+                                className="text-base font-extrabold text-slate-900 m-0"
+                            >
+                                Confirm Reservation
+                            </h1>
                             <button
                                 type="button"
-                                onClick={() => setSettleOrder(null)}
-                                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                                aria-label="Close"
+                                disabled={submitting}
+                                onClick={() => setConfirmReserveOpen(false)}
+                                className="text-slate-400 hover:text-slate-600 text-base leading-none cursor-pointer disabled:opacity-50"
                             >
                                 ✕
                             </button>
                         </div>
 
-                        {settleOrder.payment_incomplete_reason && (
-                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-950">
-                                {settleOrder.payment_incomplete_reason}
-                            </div>
-                        )}
+                        <p className="text-xs text-slate-600 m-0 leading-relaxed">
+                            Are you sure you want to place this store pickup reservation?
+                        </p>
 
                         <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 text-xs space-y-1">
-                            <div>
-                                Item: <strong>{settleOrder.quantity}x {settleOrder.item_name}</strong>
+                            <div className="font-bold text-slate-900">{selectedItem.item_name}</div>
+                            <div className="text-slate-600">
+                                Qty: <strong className="text-slate-900">{quantity} {selectedItem.unit}</strong> · Total:{" "}
+                                <strong className="text-slate-900">{formatCurrency(totalPrice)}</strong>
                             </div>
-                            <div>
-                                Required Min. 50% Down Payment:{" "}
-                                <strong>{formatCurrency(settleOrder.down_payment_amount)}</strong> (Total:{" "}
-                                {formatCurrency(settleOrder.total_amount)})
+                            <div className="text-[11px] text-blue-700 font-semibold pt-0.5">
+                                Pay in store upon pickup
                             </div>
                         </div>
 
-                        <GcashPaymentCard
-                            variant="light"
-                            compact
-                            accountNumber={gcashInfo.account_number}
-                            accountName={gcashInfo.account_name}
-                        />
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-700 mb-1">
-                                Total GCash Amount Paid <span className="text-red-500">*</span>
-                            </label>
-                            <input
-                                type="number"
-                                step="0.01"
-                                min={settleOrder.down_payment_amount}
-                                max={settleOrder.total_amount}
-                                value={settleAmount}
-                                onChange={(e) => setSettleAmount(e.target.value)}
-                                required
-                                className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
-                            />
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-700 mb-1">
-                                GCash Reference No. <span className="text-red-500">*</span>
-                            </label>
-                            <input
-                                type="text"
-                                maxLength={13}
-                                value={settleRef}
-                                onChange={(e) => setSettleRef(e.target.value.replace(/[^0-9A-Za-z]/g, "").slice(0, 13))}
-                                required
-                                className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-mono"
-                            />
-                        </div>
-
-                        <div>
-                            <label className="block text-xs text-slate-600 mb-1">Updated Receipt Image</label>
-                            <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => setSettleReceiptFile(e.target.files?.[0] || null)}
-                                className="w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700"
-                            />
-                        </div>
-
-                        <div className="flex justify-end gap-2 pt-2">
+                        <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                             <button
                                 type="button"
-                                onClick={() => setSettleOrder(null)}
-                                disabled={settling}
-                                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+                                disabled={submitting}
+                                onClick={() => setConfirmReserveOpen(false)}
+                                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
                             >
-                                Cancel
+                                Back
                             </button>
                             <button
-                                type="submit"
-                                disabled={settling}
-                                className="px-5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-                            >
-                                {settling ? "Submitting..." : "Submit Payment"}
-                            </button>
-                        </div>
-                    </form>
-                )}
-            </Modal>
-
-            {/* ══════════════════════════════════════════════════════════════════
-                MODAL: COMPLETED ORDER RECEIPT
-            ══════════════════════════════════════════════════════════════════ */}
-            <Modal show={!!receiptModalOrder} onClose={() => setReceiptModalOrder(null)} maxWidth="sm">
-                {receiptModalOrder && (
-                    <div className="p-6 space-y-4">
-                        <div className="flex items-start justify-between border-b border-slate-100 pb-3">
-                            <div>
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                                    Official Receipt
-                                </span>
-                                <h3 className="text-base font-extrabold text-slate-900 mt-0.5 font-mono">
-                                    {receiptModalOrder.receipt_reference_number}
-                                </h3>
-                            </div>
-                            <button
+                                ref={reserveConfirmBtnRef}
                                 type="button"
-                                onClick={() => setReceiptModalOrder(null)}
-                                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                                autoFocus
+                                disabled={submitting}
+                                onClick={executeOrderSubmission}
+                                className="px-5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                                ✕
-                            </button>
-                        </div>
-
-                        <div className="space-y-2 text-xs">
-                            <div className="flex justify-between py-1.5 border-b border-dashed border-slate-200">
-                                <span className="text-slate-500">Transaction Date</span>
-                                <strong className="text-slate-900">
-                                    {receiptModalOrder.transaction_date_formatted ||
-                                        formatDateTime(receiptModalOrder.transaction_date)}
-                                </strong>
-                            </div>
-                            <div className="flex justify-between py-1.5 border-b border-dashed border-slate-200">
-                                <span className="text-slate-500">Confirmed By</span>
-                                <strong className="text-slate-900">
-                                    {receiptModalOrder.confirmed_by_name || "Admin Assistant"}
-                                </strong>
-                            </div>
-                            <div className="flex justify-between py-1.5 border-b border-dashed border-slate-200">
-                                <span className="text-slate-500">Item</span>
-                                <strong className="text-slate-900">
-                                    {receiptModalOrder.quantity}x {receiptModalOrder.item_name}
-                                </strong>
-                            </div>
-                            <div className="flex justify-between pt-2 text-sm">
-                                <span className="font-bold text-slate-700">Total Paid</span>
-                                <strong className="text-emerald-700 font-extrabold">
-                                    {formatCurrency(receiptModalOrder.total_amount)}
-                                </strong>
-                            </div>
-                        </div>
-
-                        <div className="flex justify-end gap-2 pt-2">
-                            <button
-                                type="button"
-                                onClick={() => setReceiptModalOrder(null)}
-                                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 cursor-pointer"
-                            >
-                                Close
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => handlePrintReceipt(receiptModalOrder)}
-                                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-                            >
-                                Print Receipt
+                                {submitting ? "Reserving..." : "Confirm Reservation"}
                             </button>
                         </div>
                     </div>
                 )}
-            </Modal>
+            </dialog>
+
+            <ItemOrderCancelDialog
+                order={cancelOrderTarget}
+                submitting={cancellingOrder}
+                onConfirm={handleConfirmCancelReservation}
+                onClose={() => !cancellingOrder && setCancelOrderTarget(null)}
+            />
+
+            <ItemOrderSettleModal
+                order={settleOrder}
+                currentUser={currentUser}
+                gcashInfo={gcashInfo}
+                nowMs={nowMs}
+                addToast={addToast}
+                onClose={() => setSettleOrder(null)}
+                onSettled={async () => {
+                    await fetchData(false);
+                    onDataChanged?.();
+                }}
+            />
+
+            <ItemOrderReceiptModal
+                order={receiptModalOrder}
+                onClose={() => setReceiptModalOrder(null)}
+            />
         </div>
     );
 }

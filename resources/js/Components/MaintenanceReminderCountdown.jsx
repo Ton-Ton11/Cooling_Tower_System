@@ -375,40 +375,23 @@ export default function MaintenanceReminderCountdown({
 
     // 1. Compact Table Pill for Super Admin & Manager Bookings Tab
     if (variant === "table") {
-        const badgeStyles = isScheduled
+        // Calm neutral look; only the label text hints at urgency.
+        const badgeStyles = isDueNow || isDueSoon
             ? {
-                  bg: "#ECFDF5",
-                  border: "#A7F3D0",
-                  titleColor: "#065F46",
-                  valueColor: "#047857",
-                  pillBg: "#D1FAE5",
-                  pillText: "Scheduled",
-              }
-            : isDueNow
-            ? {
-                  bg: "#FFFBEB",
-                  border: "#FDE68A",
-                  titleColor: "#92400E",
-                  valueColor: "#B45309",
-                  pillBg: "#FDE68A",
-                  pillText: "Due Now",
-              }
-            : isDueSoon
-            ? {
-                  bg: "#FFFBEB",
-                  border: "#FDE68A",
-                  titleColor: "#92400E",
+                  bg: "#F8FAFC",
+                  border: "#E2E8F0",
+                  titleColor: "#475569",
                   valueColor: "#B45309",
                   pillBg: "#FEF3C7",
-                  pillText: "Due Soon",
+                  pillText: isDueNow ? "Due Now" : "Due Soon",
               }
             : {
-                  bg: "#EFF6FF",
-                  border: "#BFDBFE",
-                  titleColor: "#1E3A8A",
-                  valueColor: "#1D4ED8",
-                  pillBg: "#DBEAFE",
-                  pillText: "Reminder",
+                  bg: "#F8FAFC",
+                  border: "#E2E8F0",
+                  titleColor: "#475569",
+                  valueColor: "#334155",
+                  pillBg: "#E2E8F0",
+                  pillText: isScheduled ? "Scheduled" : "Reminder",
               };
 
         return (

@@ -6,6 +6,7 @@ import {
     SUPER_ADMIN_ENDPOINTS,
     extractErrorMessage,
     formatDateTime,
+    getInitials,
 } from "../../utils/superAdmin";
 
 const MegaphoneIcon = ({ size = 14, color = "currentColor" }) => (
@@ -32,8 +33,12 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
     const [form, setForm] = useState({
         title: "",
         message: "",
-        target_role: "All Staff",
+        audience_type: "all",
+        target_role_ids: [],
+        target_user_ids: [],
     });
+    const [recipientUsers, setRecipientUsers] = useState([]);
+    const [recipientSearch, setRecipientSearch] = useState("");
 
     const onDataChangedRef = useRef(onDataChanged);
     useEffect(() => {
@@ -71,6 +76,32 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
         fetchAnnouncements();
     }, [fetchAnnouncements]);
 
+    useEffect(() => {
+        if (readOnly || form.audience_type !== "users" || recipientUsers.length > 0) {
+            return;
+        }
+        window.axios
+            .get("/topbar/announcement-recipients")
+            .then(({ data }) => {
+                setRecipientUsers(Array.isArray(data?.data) ? data.data : []);
+            })
+            .catch(() => {});
+    }, [readOnly, form.audience_type, recipientUsers.length]);
+
+    const audienceSummary = () => {
+        if (form.audience_type === "roles") {
+            return form.target_role_ids.length > 0
+                ? `${form.target_role_ids.length} selected role(s)`
+                : "selected roles";
+        }
+        if (form.audience_type === "users") {
+            return form.target_user_ids.length > 0
+                ? `${form.target_user_ids.length} specific user(s)`
+                : "selected users";
+        }
+        return "Everyone";
+    };
+
     const handleSubmit = async () => {
         if (creating) {
             return;
@@ -84,16 +115,26 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                 {
                     title: form.title.trim(),
                     message: form.message.trim(),
-                    target_role: form.target_role,
+                    audience_type: form.audience_type,
+                    target_role_ids: form.audience_type === "roles" ? form.target_role_ids : [],
+                    target_user_ids: form.audience_type === "users" ? form.target_user_ids : [],
                 },
             );
 
             addToast(data?.message || "Announcement created successfully.");
             setConfirmModal(false);
             setComposing(false);
-            setForm({ title: "", message: "", target_role: "All Staff" });
+            setForm({
+                title: "",
+                message: "",
+                audience_type: "all",
+                target_role_ids: [],
+                target_user_ids: [],
+            });
+            setRecipientSearch("");
             await fetchAnnouncements(false);
             onDataChanged?.();
+            window.dispatchEvent(new CustomEvent("topbar-widgets-refresh"));
         } catch (error) {
             addToast(
                 extractErrorMessage(
@@ -236,28 +277,30 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                                 className="section-label"
                                 style={{ marginBottom: 8 }}
                             >
-                                Recipients
+                                Audience
                             </p>
                             <div
                                 style={{
                                     display: "flex",
                                     flexWrap: "wrap",
                                     gap: 8,
+                                    marginBottom: 12,
                                 }}
                             >
-                                {ANNOUNCEMENT_ROLE_OPTIONS.map((option) => {
-                                    const selected =
-                                        form.target_role === option.role;
-                                    const color =
-                                        ROLE_COLORS[option.role] || "#3F7DFF";
-
+                                {[
+                                    { key: "all", label: "Everyone" },
+                                    { key: "roles", label: "Selected Roles" },
+                                    { key: "users", label: "Specific Users" },
+                                ].map((mode) => {
+                                    const active = form.audience_type === mode.key;
                                     return (
                                         <button
-                                            key={option.role}
+                                            key={mode.key}
+                                            type="button"
                                             onClick={() =>
-                                                setForm((previous) => ({
-                                                    ...previous,
-                                                    target_role: option.role,
+                                                setForm((prev) => ({
+                                                    ...prev,
+                                                    audience_type: mode.key,
                                                 }))
                                             }
                                             style={{
@@ -265,26 +308,114 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                                                 borderRadius: 20,
                                                 cursor: "pointer",
                                                 fontSize: 12,
-                                                fontFamily:
-                                                    "'DM Sans',sans-serif",
                                                 fontWeight: 600,
-                                                background: selected
-                                                    ? `${color}18`
-                                                    : "#F5F7FA",
-                                                border: selected
-                                                    ? `1px solid ${color}`
-                                                    : "1px solid #E5E7EB",
-                                                color: selected
-                                                    ? color
-                                                    : "#6B7280",
-                                                transition: "all 0.15s",
+                                                background: active ? "#10213F" : "#F5F7FA",
+                                                border: active ? "1px solid #10213F" : "1px solid #E5E7EB",
+                                                color: active ? "#FFFFFF" : "#4B5563",
                                             }}
                                         >
-                                            {option.role}
+                                            {mode.label}
                                         </button>
                                     );
                                 })}
                             </div>
+
+                            {form.audience_type === "roles" && (
+                                <div
+                                    style={{
+                                        display: "flex",
+                                        flexWrap: "wrap",
+                                        gap: 8,
+                                    }}
+                                >
+                                    {ANNOUNCEMENT_ROLE_OPTIONS.filter((o) => o.role_id !== null).map((option) => {
+                                        const selected = form.target_role_ids.includes(option.role_id);
+                                        const color = ROLE_COLORS[option.role] || "#3F7DFF";
+
+                                        return (
+                                            <button
+                                                key={option.role_id}
+                                                type="button"
+                                                onClick={() =>
+                                                    setForm((prev) => ({
+                                                        ...prev,
+                                                        target_role_ids: selected
+                                                            ? prev.target_role_ids.filter((id) => id !== option.role_id)
+                                                            : [...prev.target_role_ids, option.role_id],
+                                                    }))
+                                                }
+                                                style={{
+                                                    padding: "6px 14px",
+                                                    borderRadius: 20,
+                                                    cursor: "pointer",
+                                                    fontSize: 12,
+                                                    fontFamily: "'DM Sans',sans-serif",
+                                                    fontWeight: 600,
+                                                    background: selected ? `${color}18` : "#F5F7FA",
+                                                    border: selected ? `1px solid ${color}` : "1px solid #E5E7EB",
+                                                    color: selected ? color : "#6B7280",
+                                                    transition: "all 0.15s",
+                                                }}
+                                            >
+                                                {option.role}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            {form.audience_type === "users" && (
+                                <div style={{ border: "1px solid #E5E7EB", borderRadius: 10, padding: 10, background: "#F9FAFB" }}>
+                                    <input
+                                        type="text"
+                                        className="input-field"
+                                        placeholder="Search users by name or role..."
+                                        value={recipientSearch}
+                                        onChange={(e) => setRecipientSearch(e.target.value)}
+                                        style={{ marginBottom: 8 }}
+                                    />
+                                    <div style={{ maxHeight: 160, overflowY: "auto", display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                        {recipientUsers
+                                            .filter((u) => {
+                                                const q = recipientSearch.trim().toLowerCase();
+                                                if (!q) return true;
+                                                return (
+                                                    (u.name || "").toLowerCase().includes(q) ||
+                                                    (u.role_name || "").toLowerCase().includes(q)
+                                                );
+                                            })
+                                            .map((u) => {
+                                                const selected = form.target_user_ids.includes(u.user_id);
+                                                return (
+                                                    <button
+                                                        key={u.user_id}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setForm((prev) => ({
+                                                                ...prev,
+                                                                target_user_ids: selected
+                                                                    ? prev.target_user_ids.filter((id) => id !== u.user_id)
+                                                                    : [...prev.target_user_ids, u.user_id],
+                                                            }))
+                                                        }
+                                                        style={{
+                                                            padding: "4px 10px",
+                                                            borderRadius: 16,
+                                                            fontSize: 11,
+                                                            fontWeight: 600,
+                                                            cursor: "pointer",
+                                                            background: selected ? "#DBEAFE" : "#FFFFFF",
+                                                            border: selected ? "1px solid #2563EB" : "1px solid #E5E7EB",
+                                                            color: selected ? "#1D4ED8" : "#374151",
+                                                        }}
+                                                    >
+                                                        {u.name} ({u.role_name})
+                                                    </button>
+                                                );
+                                            })}
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         <div
@@ -293,7 +424,12 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                             <button
                                 className="btn-primary"
                                 onClick={() => setConfirmModal(true)}
-                                disabled={!form.title.trim() || !form.message.trim()}
+                                disabled={
+                                    !form.title.trim() ||
+                                    !form.message.trim() ||
+                                    (form.audience_type === "roles" && form.target_role_ids.length === 0) ||
+                                    (form.audience_type === "users" && form.target_user_ids.length === 0)
+                                }
                                 style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                             >
                                 <MegaphoneIcon size={14} />
@@ -357,22 +493,38 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
                                                 marginBottom: 8,
                                             }}
                                         >
-                                            <div
-                                                style={{
-                                                    width: 36,
-                                                    height: 36,
-                                                    borderRadius: 9,
-                                                    background:
-                                                        "linear-gradient(135deg,#F58A07,#D97706)",
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    justifyContent: "center",
-                                                    color: "#FFFFFF",
-                                                    flexShrink: 0,
-                                                }}
-                                            >
-                                                <MegaphoneIcon size={18} color="#FFFFFF" />
-                                            </div>
+                                            {announcement.created_by_avatar_url ? (
+                                                <img
+                                                    src={announcement.created_by_avatar_url}
+                                                    alt={announcement.created_by_name || "Sender"}
+                                                    style={{
+                                                        width: 38,
+                                                        height: 38,
+                                                        borderRadius: "50%",
+                                                        objectFit: "cover",
+                                                        border: "1px solid #E2E8F0",
+                                                        flexShrink: 0,
+                                                    }}
+                                                />
+                                            ) : (
+                                                <div
+                                                    style={{
+                                                        width: 38,
+                                                        height: 38,
+                                                        borderRadius: "50%",
+                                                        background: "#10213F",
+                                                        display: "flex",
+                                                        alignItems: "center",
+                                                        justifyContent: "center",
+                                                        color: "#FFFFFF",
+                                                        fontSize: 13,
+                                                        fontWeight: 700,
+                                                        flexShrink: 0,
+                                                    }}
+                                                >
+                                                    {getInitials(announcement.created_by_name || "Staff")}
+                                                </div>
+                                            )}
                                             <div>
                                                 <h4
                                                     style={{
@@ -463,7 +615,7 @@ function Announcements({ addToast, onDataChanged, endpoints, readOnly = false })
             <Modal
                 open={confirmModal}
                 title="Send Announcement?"
-                message={`Notify ${form.target_role} with "${form.title}"?`}
+                message={`Notify ${audienceSummary()} with "${form.title}"?`}
                 confirmLabel={creating ? "Sending..." : "Yes, Notify"}
                 confirmDisabled={creating}
                 onConfirm={handleSubmit}

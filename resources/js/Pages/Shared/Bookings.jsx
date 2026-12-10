@@ -5,6 +5,7 @@ import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
 import BookingCalendarPicker from "../../Components/BookingCalendarPicker";
 import MaintenanceReminderCountdown from "../../Components/MaintenanceReminderCountdown";
+import { ClipboardList, Clock3, Loader, CheckCircle2, RefreshCw } from "lucide-react";
 import {
     SUPER_ADMIN_ENDPOINTS,
     extractErrorMessage,
@@ -19,6 +20,74 @@ import {
     MAX_DAILY_SLOTS,
     MAX_JOBS_PER_TEAM_PER_DAY,
 } from "../../utils/bookingSchedule";
+
+
+const BOOKINGS_CSS = `
+.bk-page{margin:-24px;padding:24px;min-height:calc(100vh - 64px);background:#F3F6FB;color:#1E293B}
+@media (max-width:768px){.bk-page{margin:-12px;padding:12px}}
+.bk-page .card{background:#fff !important;border:1px solid #E3EAF3 !important;border-radius:14px !important;box-shadow:0 1px 2px rgba(20,39,71,.04) !important}
+.bk-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.bk-title{font-size:22px;font-weight:700;color:#1E293B;margin:0;letter-spacing:-.01em}
+.bk-subtitle{font-size:13px;color:#64748B;margin:4px 0 0}
+.bk-head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bk-pill{font-size:12px;font-weight:600;color:#9A6A12;background:#FEF6E4;border:1px solid #F6E3B4;padding:0 12px;height:32px;display:inline-flex;align-items:center;border-radius:8px}
+.bk-btn{display:inline-flex !important;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px !important;border-radius:8px !important;font-size:12px !important;font-weight:600 !important;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s;line-height:1}
+.bk-btn-primary{background:#3267D5 !important;color:#fff !important;border:1px solid #3267D5 !important}
+.bk-btn-primary:hover{background:#2A58BA !important;box-shadow:0 1px 3px rgba(50,103,213,.35)}
+.bk-btn-outline{background:#fff !important;color:#3267D5 !important;border:1px solid #BFD0F2 !important}
+.bk-btn-outline:hover{background:#EEF3FD !important}
+.bk-btn-neutral{background:#fff !important;color:#475569 !important;border:1px solid #D5DEEA !important}
+.bk-btn-neutral:hover{background:#F3F6FB !important}
+.bk-btn-complete{background:#E7F6EE !important;color:#1F7A48 !important;border:1px solid #BFE5CF !important}
+.bk-btn-complete:hover:not(:disabled){background:#D8F0E3 !important}
+.bk-btn-complete:disabled{background:#F1F5F9 !important;color:#94A3B8 !important;border-color:#E3EAF3 !important;opacity:.85}
+.bk-flag{display:inline-flex !important;align-items:center;justify-content:center;width:32px;height:32px;padding:0 !important;border-radius:8px !important;border:1px solid #F5CACA !important;background:#FDF1F1 !important;color:#C23B3B !important;cursor:pointer;transition:background .15s}
+.bk-flag:hover{background:#FBE3E3 !important}
+.bk-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}
+@media (max-width:980px){.bk-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:420px){.bk-summary{grid-template-columns:1fr}}
+.bk-stat{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:14px;border:1px solid #E3EAF3;background:#fff;box-shadow:0 1px 2px rgba(20,39,71,.04)}
+.bk-stat-icon{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.bk-stat-label{font-size:12px;font-weight:500;color:#64748B;margin:0}
+.bk-stat-value{font-size:24px;font-weight:700;color:#1E293B;line-height:1.15;margin:2px 0 0}
+.bk-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
+@media (max-width:640px){.bk-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}}
+.bk-tab{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:999px;border:1px solid #DCE5F2;background:#E9EFF8;color:#1E293B;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.bk-tab:hover{background:#DDE7F6}
+.bk-tab.active{background:#3267D5;border-color:#3267D5;color:#fff;box-shadow:0 1px 3px rgba(50,103,213,.3)}
+.bk-tab-count{min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:rgba(20,39,71,.08);color:#475569;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.bk-tab.active .bk-tab-count{background:rgba(255,255,255,.22);color:#fff}
+.bk-card-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.bk-card-title{font-size:15px;font-weight:700;color:#1E293B;margin:0}
+.bk-card-sub{font-size:12px;color:#64748B;margin:0}
+.bk-table th{padding:12px 14px !important;background:#F1F5FB !important;color:#64748B !important;font-size:11px !important;font-weight:700 !important;letter-spacing:.06em !important;border-bottom:1px solid #E3EAF3 !important}
+.bk-table th:first-child{border-top-left-radius:10px}
+.bk-table th:last-child{border-top-right-radius:10px}
+.bk-table td{padding:16px 14px !important;vertical-align:middle;background:#fff !important;border-top:1px solid #EDF1F7 !important}
+.bk-table tbody tr:first-child td{border-top:none !important}
+.bk-table tbody tr:hover td{background:#F5F8FD !important}
+.bk-table td:nth-child(1){color:#3267D5 !important;font-weight:700 !important}
+.bk-table td:nth-child(2){color:#1E293B !important;font-size:13px !important;font-weight:600 !important;white-space:nowrap}
+.bk-table td:nth-child(3){color:#475569 !important}
+.bk-table td:nth-child(4){color:#64748B !important}
+.bk-table td.sticky-action-col{box-shadow:-6px 0 8px -8px rgba(20,39,71,.18)}
+.bk-sub{display:block;max-width:220px;white-space:normal;line-height:1.35;font-size:10.5px;color:#64748B}
+.bk-empty{padding:28px;border-radius:12px;background:#F3F6FB;color:#64748B;text-align:center;font-size:13px}
+`;
+
+const NEUTRAL_PILL = {
+    fontSize: 10.5,
+    fontWeight: 600,
+    background: "#F8FAFC",
+    color: "#475569",
+    border: "1px solid #E2E8F0",
+    padding: "1px 7px",
+    borderRadius: 6,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    whiteSpace: "nowrap",
+};
 
 const getTechUnavailableStatusOnDate = (tech, dateYmd) => {
     if (!tech || !dateYmd) return null;
@@ -963,55 +1032,68 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
     };
 
     return (
-        <div style={{ animation: "fadeInUp 0.25s ease" }}>
-            <div className="page-header">
+        <div className="bk-page" style={{ animation: "fadeInUp 0.25s ease" }}>
+            <style>{BOOKINGS_CSS}</style>
+            <div className="bk-head">
                 <div>
-                    <h1 className="page-title font-display">
-                        Bookings Management
-                    </h1>
-                    <p className="page-subtitle">
+                    <h1 className="bk-title font-display">Bookings Management</h1>
+                    <p className="bk-subtitle">
                         Review, approve, assign, and track live service bookings
                     </p>
                 </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <div className="bk-head-actions">
                     <button
-                        className="btn-secondary"
+                        className="bk-btn bk-btn-neutral"
                         onClick={() => {
                             setDisabledDatesModal(true);
                             fetchDisabledDates();
                         }}
-                        style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                     >
-                        <CalendarIcon size={14} color="#4B5563" />
+                        <CalendarIcon size={14} color="#475569" />
                         <span>Disabled Dates</span>
                     </button>
-                    <span
-                        style={{
-                            fontSize: 12,
-                            color: "#9CA3AF",
-                            background: "#F5F7FA",
-                            border: "1px solid #E5E7EB",
-                            padding: "5px 12px",
-                            borderRadius: 8,
-                        }}
-                    >
-                        {
-                            bookings.filter(
-                                (booking) => booking.booking_status === "Pending",
-                            ).length
-                        }{" "}
-                        pending
+                    <span className="bk-pill">
+                        {bookings.filter((booking) => booking.booking_status === "Pending").length} pending
                     </span>
-                    <button className="btn-secondary" onClick={() => fetchBookings()}>
-                        Refresh
+                    <button className="bk-btn bk-btn-neutral" onClick={() => fetchBookings()}>
+                        <RefreshCw size={13} />
+                        <span>Refresh</span>
                     </button>
                 </div>
             </div>
 
-            <div
-                className="tab-bar"
-                style={{ marginBottom: 20, display: "inline-flex" }}
-            >
+            {(() => {
+                const pendingCount = bookings.filter((b) =>
+                    ["Pending", "Payment Incomplete", "Reschedule Notice"].includes(b.booking_status),
+                ).length;
+                const inProgressCount = bookings.filter((b) => b.booking_status === "In-Progress").length;
+                const completedCount = bookings.filter((b) =>
+                    ["Partially Completed", "Completed"].includes(b.booking_status),
+                ).length;
+                const stats = [
+                    { label: "Total Bookings", value: bookings.length, Icon: ClipboardList, bg: "#EAF0FC", fg: "#3267D5" },
+                    { label: "Pending", value: pendingCount, Icon: Clock3, bg: "#FEF6E4", fg: "#B7791F" },
+                    { label: "In Progress", value: inProgressCount, Icon: Loader, bg: "#F0EBFD", fg: "#6D4FD1" },
+                    { label: "Completed", value: completedCount, Icon: CheckCircle2, bg: "#E7F6EE", fg: "#1F8A4C" },
+                ];
+                return (
+                    <div className="bk-summary">
+                        {stats.map(({ label, value, Icon, bg, fg }) => (
+                            <div key={label} className="bk-stat">
+                                <div className="bk-stat-icon" style={{ background: bg, color: fg }}>
+                                    <Icon size={20} />
+                                </div>
+                                <div>
+                                    <p className="bk-stat-label">{label}</p>
+                                    <p className="bk-stat-value">{value}</p>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                );
+            })()}
+
+            <div className="bk-tabs">
                 {tabs.map((currentTab) => {
                     const count =
                         currentTab === "All"
@@ -1036,22 +1118,11 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                     return (
                         <button
                             key={currentTab}
-                            className={`tab-item ${tab === currentTab ? "active" : ""}`}
+                            className={`bk-tab ${tab === currentTab ? "active" : ""}`}
                             onClick={() => setTab(currentTab)}
                         >
                             {currentTab}
-                            <span
-                                style={{
-                                    marginLeft: 6,
-                                    fontSize: 10,
-                                    color:
-                                        tab === currentTab
-                                            ? "#3F7DFF"
-                                            : "#9CA3AF",
-                                }}
-                            >
-                                {count}
-                            </span>
+                            <span className="bk-tab-count">{count}</span>
                         </button>
                     );
                 })}
@@ -1181,41 +1252,22 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
             })()}
 
             <div className="card" style={{ padding: 20, marginTop: 16 }}>
-                <p className="section-label" style={{ marginBottom: 12 }}>
-                    Booking Details — manage assignments and view client records
-                </p>
+                <div className="bk-card-head">
+                    <p className="bk-card-title">Booking Details</p>
+                    <p className="bk-card-sub">Manage assignments and view client records</p>
+                </div>
 
                 {loading ? (
-                    <div
-                        style={{
-                            padding: 24,
-                            borderRadius: 12,
-                            background: "#F9FAFB",
-                            color: "#6B7280",
-                        }}
-                    >
+                    <div className="bk-empty">
                         Loading bookings...
                     </div>
                 ) : filtered.length === 0 ? (
-                    <div
-                        style={{
-                            padding: 24,
-                            borderRadius: 12,
-                            background: "#F9FAFB",
-                            color: "#6B7280",
-                        }}
-                    >
+                    <div className="bk-empty">
                         No bookings match the selected tab.
                     </div>
                 ) : (
                     <div style={{ overflowX: "auto" }}>
-                        <table
-                            style={{
-                                width: "100%",
-                                borderCollapse: "collapse",
-                                minWidth: 860,
-                            }}
-                        >
+                        <table className="bk-table" style={{ width: "100%", borderCollapse: "collapse", minWidth: 1000 }}>
                             <thead>
                                 <tr style={{ background: "#F5F7FA" }}>
                                     {[
@@ -1291,20 +1343,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                     const unreviewedManagerReportsCount = managerReports.filter((r) => !r?.reviewed_at).length;
 
                                     return (
-                                        <tr
-                                            key={booking.booking_id}
-                                            style={{
-                                                borderTop: "1px solid #F5F7FA",
-                                            }}
-                                            onMouseEnter={(event) => {
-                                                event.currentTarget.style.background =
-                                                    "rgba(63,125,255,0.04)";
-                                            }}
-                                            onMouseLeave={(event) => {
-                                                event.currentTarget.style.background =
-                                                    "transparent";
-                                            }}
-                                        >
+                                        <tr key={booking.booking_id}>
                                             <td
                                                 style={{
                                                     padding: "10px 12px",
@@ -1337,7 +1376,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                             >
                                                 <div>{booking.service}</div>
                                                 {booking.ac_unit_order && (
-                                                    <span style={{ display: "inline-block", marginTop: 2, fontSize: 10, fontWeight: 700, background: "#EFF6FF", color: "#1D4ED8", padding: "1px 6px", borderRadius: 4 }}>
+                                                    <span style={{ ...NEUTRAL_PILL, marginTop: 2, fontSize: 10 }}>
                                                         Unit Order #{booking.ac_unit_order.order_id}
                                                     </span>
                                                 )}
@@ -1379,18 +1418,10 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                     .includes("admin");
                                                             const displayName = person.name || person.full_name || "Staff";
                                                             return (
-                                                                <div key={person.user_id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 600, color: "#0E1A33" }}>
-                                                                    <UserIcon size={12} color={isAdmin ? "#10213F" : "#2563EB"} />
+                                                                <div key={person.user_id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 600, color: "#334155" }}>
+                                                                    <UserIcon size={12} color="#94A3B8" />
                                                                     <span>{displayName}</span>
-                                                                    <span style={{
-                                                                        fontSize: 9,
-                                                                        fontWeight: 700,
-                                                                        background: isAdmin ? "#F4F7FB" : "#EAF2FF",
-                                                                        color: isAdmin ? "#10213F" : "#2563EB",
-                                                                        padding: "1px 5px",
-                                                                        borderRadius: 4,
-                                                                        textTransform: "uppercase",
-                                                                    }}>
+                                                                    <span style={NEUTRAL_PILL}>
                                                                         {isAdmin ? "Admin Asst" : "Tech"}
                                                                     </span>
                                                                 </div>
@@ -1411,25 +1442,16 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                         gap: 6,
                                                                         fontSize: 12,
                                                                         fontWeight: 600,
-                                                                        color: isLead ? "#1E40AF" : isAsst ? "#065F46" : "#334155",
+                                                                        color: "#334155",
                                                                         whiteSpace: "nowrap",
                                                                     }}
                                                                 >
                                                                     <UserIcon
                                                                         size={13}
-                                                                        color={isLead ? "#2563EB" : isAsst ? "#059669" : "#64748B"}
+                                                                        color="#94A3B8"
                                                                     />
                                                                     <span>{tech.name}</span>
-                                                                    <span
-                                                                        style={{
-                                                                            fontSize: 10,
-                                                                            fontWeight: 700,
-                                                                            background: isLead ? "#DBEAFE" : isAsst ? "#D1FAE5" : "#F1F5F9",
-                                                                            color: isLead ? "#1D4ED8" : isAsst ? "#047857" : "#475569",
-                                                                            padding: "1px 6px",
-                                                                            borderRadius: 5,
-                                                                        }}
-                                                                    >
+                                                                    <span style={NEUTRAL_PILL}>
                                                                         {tech.badge}
                                                                     </span>
                                                                 </div>
@@ -1437,83 +1459,43 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                         })}
                                                     </div>
                                                 ) : booking.booking_status === "Cancelled" ? (
-                                                    <span style={{ color: "#64748B", fontWeight: 600, fontSize: 11, background: "#F1F5F9", padding: "2px 8px", borderRadius: 6 }}>
+                                                    <span style={{ color: "#64748B", fontWeight: 500, fontSize: 11.5 }}>
                                                         Unassigned
                                                     </span>
                                                 ) : (
-                                                    <span style={{ color: "#D97706", fontWeight: 600, fontSize: 11, background: "#FEF3C7", padding: "2px 8px", borderRadius: 6 }}>
+                                                    <span style={{ color: "#B45309", fontWeight: 600, fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                                        <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#D97706" }} />
                                                         Awaiting Assignment
                                                     </span>
                                                 )}
                                             </td>
                                             <td style={{ padding: "10px 12px" }}>
                                                 <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                                                    <StatusBadge
-                                                        status={booking.booking_status}
-                                                    />
+                                                    <StatusBadge status={booking.booking_status} variant="soft" />
                                                     {!booking.is_ocular_inspection && booking.quotation_status && (
-                                                        <span
-                                                            style={{
-                                                                fontSize: 10,
-                                                                fontWeight: 700,
-                                                                padding: "1px 6px",
-                                                                borderRadius: 6,
-                                                                border: "1px solid",
-                                                                background: String(booking.quotation_status).startsWith("Signed by ") || booking.quotation_status === "Accepted"
-                                                                    ? "#ECFDF5"
-                                                                    : ["Declined", "Customer Refused to Sign"].includes(booking.quotation_status)
-                                                                    ? "#FEF2F2"
-                                                                    : "#FFFBEB",
-                                                                color: String(booking.quotation_status).startsWith("Signed by ") || booking.quotation_status === "Accepted"
-                                                                    ? "#065F46"
-                                                                    : ["Declined", "Customer Refused to Sign"].includes(booking.quotation_status)
-                                                                    ? "#DC2626"
-                                                                    : "#B45309",
-                                                                borderColor: String(booking.quotation_status).startsWith("Signed by ") || booking.quotation_status === "Accepted"
-                                                                    ? "#A7F3D0"
-                                                                    : ["Declined", "Customer Refused to Sign"].includes(booking.quotation_status)
-                                                                    ? "#FECACA"
-                                                                    : "#FDE68A",
-                                                            }}
-                                                        >
+                                                        <span className="bk-sub">
                                                             Quotation: {booking.quotation_status}
                                                         </span>
                                                     )}
                                                     {isFailedPending && (
-                                                        <span style={{ fontSize: 10, fontWeight: 700, background: "#FEF2F2", color: "#DC2626", border: "1px solid #FECACA", padding: "1px 6px", borderRadius: 6 }}>
-                                                            Failed Booking Report Pending
-                                                        </span>
+                                                        <span style={NEUTRAL_PILL}>Failed Booking Report Pending</span>
                                                     )}
                                                     {isFailedInvalid && (
-                                                        <span style={{ fontSize: 10, fontWeight: 700, background: "#FFFBEB", color: "#B45309", border: "1px solid #FDE68A", padding: "1px 6px", borderRadius: 6 }}>
-                                                            Failed Report Invalidated
-                                                        </span>
+                                                        <span style={NEUTRAL_PILL}>Failed Report Invalidated</span>
                                                     )}
                                                     {booking.booking_status === "Cancelled" && !booking.is_ocular_inspection && (isFailedValid || booking.service_details?.booking_fee_forfeited) && (
-                                                        <span style={{ fontSize: 10, fontWeight: 700, background: "#F8FAFC", color: "#475569", border: "1px solid #CBD5E1", padding: "1px 6px", borderRadius: 6 }}>
-                                                            Booking Fee Forfeited
-                                                        </span>
+                                                        <span style={NEUTRAL_PILL}>Booking Fee Forfeited</span>
                                                     )}
                                                     {canComplete && isTurnoverSubmitted && (
-                                                        <span style={{ fontSize: 10, fontWeight: 700, background: "#ECFDF5", color: "#065F46", border: "1px solid #A7F3D0", padding: "1px 6px", borderRadius: 6 }}>
-                                                            Turnover Ready
-                                                        </span>
+                                                        <span style={NEUTRAL_PILL}>Turnover Ready</span>
                                                     )}
                                                     {canComplete && isTurnoverInvalid && (
-                                                        <span style={{ fontSize: 10, fontWeight: 700, background: "#FEF2F2", color: "#DC2626", border: "1px solid #FECACA", padding: "1px 6px", borderRadius: 6 }}>
-                                                            Turnover Invalid
-                                                        </span>
+                                                        <span style={{ ...NEUTRAL_PILL, color: "#B91C1C" }}>Turnover Invalid</span>
                                                     )}
                                                     {(booking.booking_status === "Completed" || booking.booking_status === "Partially Completed") && (
-                                                        booking.rating != null ? (
-                                                            <span style={{ fontSize: 10, fontWeight: 700, background: "#FFFBEB", color: "#B45309", border: "1px solid #FDE68A", padding: "1px 6px", borderRadius: 6, display: "inline-flex", alignItems: "center", gap: 3 }}>
-                                                                <span>★</span> {booking.rating}/5 Rated
-                                                            </span>
-                                                        ) : (
-                                                            <span style={{ fontSize: 10, fontWeight: 600, background: "#F1F5F9", color: "#64748B", border: "1px solid #CBD5E1", padding: "1px 6px", borderRadius: 6, display: "inline-flex", alignItems: "center", gap: 3 }}>
-                                                                <span>☆</span> Not Rated Yet
-                                                            </span>
-                                                        )
+                                                        <span style={NEUTRAL_PILL}>
+                                                            {booking.rating != null ? `★ ${booking.rating}/5 Rated` : "☆ Not Rated Yet"}
+                                                        </span>
                                                     )}
                                                 </div>
                                             </td>
@@ -1526,11 +1508,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                     ? "Free"
                                                                     : booking.payment_status
                                                             }
+                                                            variant="soft"
                                                         />
                                                         {(booking.turnover_submitted_by_name || turnover?.collected_by_tech_name) && (
-                                                            <span style={{ fontSize: 10.5, color: "#475569", fontWeight: 600, lineHeight: 1.25 }}>
+                                                            <span style={{ fontSize: 10.5, color: "#64748B", fontWeight: 500, lineHeight: 1.25 }}>
                                                                 Turnover by{" "}
-                                                                <strong style={{ color: "#1E2F5F" }}>
+                                                                <strong style={{ color: "#334155", fontWeight: 600 }}>
                                                                     {booking.turnover_submitted_by_name || turnover?.collected_by_tech_name}
                                                                 </strong>
                                                             </span>
@@ -1559,7 +1542,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                 >
                                                     {canAssign && !readOnly && (
                                                         <button
-                                                            className="btn-primary"
+                                                            className="bk-btn bk-btn-primary"
                                                             style={{
                                                                 padding:
                                                                     "5px 10px",
@@ -1577,7 +1560,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     {canReschedule && !readOnly && ep.rescheduleBooking && (
                                                         <button
                                                             type="button"
-                                                            className="btn-secondary"
+                                                            className="bk-btn bk-btn-outline"
                                                             style={{
                                                                 padding: "5px 9px",
                                                                 fontSize: 11,
@@ -1609,7 +1592,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                     )}
                                                     {canComplete && canConfirmCompletion && ep.completeBooking && !readOnly && (
                                                         <button
-                                                            className="btn-secondary"
+                                                            className="bk-btn bk-btn-complete"
                                                             disabled={!isTurnoverSubmitted}
                                                             title={
                                                                 isTurnoverSubmitted
@@ -1685,6 +1668,7 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                             <button
                                                                 type="button"
                                                                 title="Report Booking to Super Admin"
+                                                                className="bk-flag"
                                                                 onClick={() => openReportModal(booking)}
                                                                 style={{
                                                                     display: "inline-flex",
@@ -1699,12 +1683,12 @@ function Bookings({ addToast, onDataChanged, endpoints, readOnly = false, navMet
                                                                     transition: "all 0.15s ease",
                                                                 }}
                                                             >
-                                                                <ReportFlagIcon size={13} color="#DC2626" />
+                                                                <ReportFlagIcon size={14} color="#C23B3B" />
                                                             </button>
                                                         )
                                                     )}
                                                     <button
-                                                        className="btn-secondary"
+                                                        className="bk-btn bk-btn-neutral"
                                                         style={{
                                                             padding: "5px 10px",
                                                             fontSize: 11,

@@ -756,4 +756,119 @@ class CustomerItemOrderController extends Controller
             'data' => static::formatOrderRow($joined),
         ]);
     }
+
+    /**
+     * Cancel an unpaid customer Store Pickup reservation for materials or tools.
+     */
+    public function cancel(Request $request, int $orderId): JsonResponse
+    {
+        static::autoExpireIncompleteItemOrders();
+
+        $user = $request->user();
+        $userId = (int) $user->user_id;
+
+        $validated = $request->validate([
+            'cancellation_reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $reason = ! empty(trim((string) ($validated['cancellation_reason'] ?? '')))
+            ? trim((string) $validated['cancellation_reason'])
+            : 'Cancelled by customer.';
+
+        DB::transaction(function () use ($orderId, $userId, $user, $reason) {
+            $order = ItemOrder::where('order_id', $orderId)
+                ->where('client_id', $userId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (in_array($order->order_status, ['Completed', 'Cancelled'], true)) {
+                throw ValidationException::withMessages([
+                    'order' => ['This order is already completed or cancelled.'],
+                ]);
+            }
+
+            if (
+                ! in_array($order->item_category, ['material', 'tool'], true)
+                || $order->order_status !== 'Ready for Pickup'
+                || (float) $order->amount_paid > 0
+                || (bool) $order->stock_deducted
+                || ! empty($order->linked_booking_id)
+            ) {
+                throw ValidationException::withMessages([
+                    'order' => ['Only unpaid store pickup reservations for materials or tools can be cancelled directly.'],
+                ]);
+            }
+
+            $order->update([
+                'order_status' => 'Cancelled',
+                'cancellation_reason' => $reason,
+                'updated_at' => now(),
+            ]);
+
+            $itemName = DB::table('inventory_items')
+                ->where('item_id', $order->item_id)
+                ->value('item_name') ?: 'Item';
+
+            if (Schema::hasTable('staff_messages')) {
+                $adminAssistants = DB::table('users')
+                    ->where('role_id', 3)
+                    ->where('is_active', true)
+                    ->pluck('user_id');
+
+                $customerName = trim("{$user->given_name} {$user->last_name}") ?: 'Customer';
+                $msgSubject = "[Item Order #{$order->order_id}] Pickup Reservation Cancelled — {$itemName}";
+                $msgBody = "{$customerName} cancelled their Store Pickup reservation for {$order->quantity}x {$itemName} (Order #{$order->order_id}).";
+
+                foreach ($adminAssistants as $aaId) {
+                    DB::table('staff_messages')->insert([
+                        'sender_id' => $userId,
+                        'recipient_id' => (int) $aaId,
+                        'subject' => mb_substr($msgSubject, 0, 160),
+                        'body' => $msgBody,
+                        'is_read' => false,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
+
+            if (Schema::hasTable('activity_logs')) {
+                DB::table('activity_logs')->insert([
+                    'user_id' => $userId,
+                    'action_type' => 'ITEM_ORDER_CANCELLED',
+                    'description' => sprintf(
+                        'Customer cancelled Store Pickup reservation for Item Order #%d: %dx %s.',
+                        $order->order_id,
+                        (int) $order->quantity,
+                        $itemName
+                    ),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+        });
+
+        $joined = DB::table('item_orders as o')
+            ->leftJoin('inventory_items as i', 'i.item_id', '=', 'o.item_id')
+            ->leftJoin('bookings as b', 'b.booking_id', '=', 'o.linked_booking_id')
+            ->where('o.order_id', $orderId)
+            ->select([
+                'o.*',
+                'i.item_name',
+                'i.item_type',
+                'i.tool_subtype',
+                'i.sub_category',
+                'i.compatible_brands',
+                'i.unit',
+                'i.quantity_on_hand',
+                'b.booking_status as linked_booking_status',
+                'b.scheduled_date as linked_scheduled_date',
+            ])
+            ->first();
+
+        return response()->json([
+            'message' => 'Pickup reservation cancelled.',
+            'data' => $joined ? static::formatOrderRow($joined) : null,
+        ]);
+    }
 }

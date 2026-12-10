@@ -538,6 +538,7 @@ export const CUSTOMER_ENDPOINTS = {
     storeItemOrder: "/customer/item-orders",
     completeItemOrderPayment: (orderId) => `/customer/item-orders/${orderId}/complete-payment`,
     selectItemOrderFulfillment: (orderId) => `/customer/item-orders/${orderId}/fulfillment`,
+    cancelItemOrder: (orderId) => `/customer/item-orders/${orderId}/cancel`,
     feedback: "/customer/feedback",
     complaints: "/customer/complaints",
     storeComplaint: "/customer/complaints",

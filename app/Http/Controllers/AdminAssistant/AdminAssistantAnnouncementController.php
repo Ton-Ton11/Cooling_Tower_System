@@ -25,23 +25,7 @@ class AdminAssistantAnnouncementController extends AdminAssistantBaseController
     {
         $this->authorizeRole($request);
 
-        $payload   = $this->normalizeAnnouncementPayload($request);
-        $validated = validator($payload, [
-            'title'          => ['required', 'string', 'max:255'],
-            'message'        => ['required', 'string'],
-            'target_role_id' => ['nullable', Rule::in(array_keys(self::ROLE_LABELS))],
-        ])->validate();
-
-        $id = DB::table('announcements')->insertGetId([
-            'created_by'     => (int) $request->user()->user_id,
-            'title'          => $validated['title'],
-            'message'        => $validated['message'],
-            'target_role_id' => $validated['target_role_id'] ?? null,
-            'created_at'     => now(),
-            'updated_at'     => now(),
-        ]);
-
-        \App\Services\AnnouncementReadService::markAsRead((int) $request->user()->user_id, [$id]);
+        [$id, $validated] = $this->validateAndInsertAnnouncement($request);
 
         $this->logActivity((int) $request->user()->user_id, 'ANNOUNCE', sprintf('Posted announcement "%s".', $validated['title']));
 

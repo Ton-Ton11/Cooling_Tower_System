@@ -3,12 +3,20 @@ import { RefreshCw, Package, ArrowRight, CheckCircle2, AlertTriangle, Calendar, 
 import Modal from "../../Components/Modal";
 import StatusBadge from "../../Components/StatusBadge";
 import ReceiptActionButton from "../../Components/ReceiptActionButton";
+import { OFFICIAL_GCASH_NUMBER } from "../../Components/GcashPaymentCard";
+import {
+    CustomerItemOrderCard,
+    ItemOrderCancelDialog,
+    ItemOrderReceiptModal,
+    ItemOrderSettleModal,
+} from "../../Components/CustomerItemOrderParts";
 import {
     CUSTOMER_ENDPOINTS,
     extractErrorMessage,
     formatCurrency,
     formatDateTime,
     formatStorageUrl,
+    parseDate,
 } from "../../utils/superAdmin";
 
 const FULFILLMENT_LABELS = {
@@ -17,30 +25,80 @@ const FULFILLMENT_LABELS = {
     delivery_installation: "Deliver & Install",
 };
 
+const CATEGORY_TABS = [
+    { id: "all", label: "All" },
+    { id: "ac_unit", label: "AC Units" },
+    { id: "spare_part", label: "Spare Parts" },
+    { id: "material", label: "Materials" },
+    { id: "tool", label: "Tools" },
+];
+
 const FILTER_TABS = [
     { id: "all", label: "All" },
-    { id: "pending_review", label: "Pending Review" },
+    { id: "pending_review", label: "Pending" },
     { id: "action_needed", label: "Action Needed" },
     { id: "in_progress", label: "In Progress" },
     { id: "completed", label: "Completed" },
+    { id: "cancelled", label: "Cancelled" },
 ];
 
-export default function MyOrders({ addToast, currentUser, onNavigate, onDataChanged }) {
-    const [orders, setOrders] = useState([]);
+function getStatusBucket(entry) {
+    const status = entry?.order?.order_status || "";
+    if (entry.kind === "ac_unit") {
+        if (status === "Pending Down Payment Review") return "pending_review";
+        if (["Pending Fulfillment Selection", "Down Payment Rejected"].includes(status)) return "action_needed";
+        if (
+            [
+                "Awaiting Pickup",
+                "Awaiting Delivery",
+                "Awaiting Installation Schedule",
+                "Installation Scheduled",
+            ].includes(status)
+        ) {
+            return "in_progress";
+        }
+        if (status === "Completed") return "completed";
+        if (status === "Cancelled") return "cancelled";
+        return "in_progress";
+    }
+
+    if (status === "Pending Payment Review") return "pending_review";
+    if (["Payment Incomplete", "Awaiting Fulfillment Choice"].includes(status)) return "action_needed";
+    if (["Ready for Pickup", "Scheduled for Replacement"].includes(status)) return "in_progress";
+    if (status === "Completed") return "completed";
+    if (status === "Cancelled") return "cancelled";
+    return "in_progress";
+}
+
+export default function MyOrders({
+    addToast,
+    currentUser,
+    onNavigate,
+    onScheduleReplacement,
+    onDataChanged,
+}) {
+    const [unitOrders, setUnitOrders] = useState([]);
+    const [itemOrders, setItemOrders] = useState([]);
+    const [gcashInfo, setGcashInfo] = useState({
+        account_number: OFFICIAL_GCASH_NUMBER,
+        account_name: "Cooling Tower Airconditioning Services",
+    });
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
+    const [activeCategory, setActiveCategory] = useState("all");
     const [activeTab, setActiveTab] = useState("all");
+    const [nowMs, setNowMs] = useState(Date.now());
 
-    // Step 4 Fulfillment draft per order
+    // Step 4 Fulfillment draft per AC unit order
     const [fulfillmentDrafts, setFulfillmentDrafts] = useState({});
     const [submittingFulfillmentId, setSubmittingFulfillmentId] = useState(null);
 
-    // Warranty Waiver Confirmation Modal for Pick Up / Deliver
+    // Warranty Waiver Confirmation Modal for AC Unit Pick Up / Deliver
     const [waiverOrder, setWaiverOrder] = useState(null);
     const [waiverChoice, setWaiverChoice] = useState(null);
     const [waiverChecked, setWaiverChecked] = useState(false);
 
-    // Resubmit Rejected Down Payment Modal
+    // Resubmit Rejected Down Payment Modal (AC Unit)
     const [resubmitOrder, setResubmitOrder] = useState(null);
     const [resubmitForm, setResubmitForm] = useState({
         payment_method: "GCash",
@@ -51,15 +109,37 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
     });
     const [resubmittingDp, setResubmittingDp] = useState(false);
 
+    // Item Order Modals & Actions (Spare Parts, Materials, Tools)
+    const [cancelItemTarget, setCancelItemTarget] = useState(null);
+    const [cancellingItem, setCancellingItem] = useState(false);
+    const [settleItemOrder, setSettleItemOrder] = useState(null);
+    const [itemFulfillmentId, setItemFulfillmentId] = useState(null);
+    const [itemReceiptOrder, setItemReceiptOrder] = useState(null);
+
     const fetchOrders = useCallback(
         async (isSilent = false) => {
             if (isSilent) setRefreshing(true);
             else setLoading(true);
             try {
-                const { data } = await window.axios.get(CUSTOMER_ENDPOINTS.unitOrders);
-                setOrders(Array.isArray(data?.data) ? data.data : []);
-            } catch (error) {
-                addToast?.(extractErrorMessage(error, "Unable to load your orders."), "error");
+                const [unitRes, itemRes] = await Promise.allSettled([
+                    window.axios.get(CUSTOMER_ENDPOINTS.unitOrders),
+                    window.axios.get(CUSTOMER_ENDPOINTS.itemOrders),
+                ]);
+
+                if (unitRes.status === "fulfilled") {
+                    setUnitOrders(Array.isArray(unitRes.value?.data?.data) ? unitRes.value.data.data : []);
+                } else {
+                    addToast?.(extractErrorMessage(unitRes.reason, "Unable to load AC unit orders."), "error");
+                }
+
+                if (itemRes.status === "fulfilled") {
+                    setItemOrders(Array.isArray(itemRes.value?.data?.orders) ? itemRes.value.data.orders : []);
+                    if (itemRes.value?.data?.gcash) {
+                        setGcashInfo(itemRes.value.data.gcash);
+                    }
+                } else {
+                    addToast?.(extractErrorMessage(itemRes.reason, "Unable to load item orders."), "error");
+                }
             } finally {
                 setLoading(false);
                 setRefreshing(false);
@@ -72,50 +152,120 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
         fetchOrders(false);
     }, [fetchOrders]);
 
+    const hasIncompleteItemOrders = useMemo(
+        () => itemOrders.some((o) => o.order_status === "Payment Incomplete"),
+        [itemOrders]
+    );
+
+    useEffect(() => {
+        if (!hasIncompleteItemOrders) return;
+        const interval = setInterval(() => {
+            const current = Date.now();
+            setNowMs(current);
+            const justExpired = itemOrders.some((o) => {
+                if (o.order_status !== "Payment Incomplete" || !o.payment_deadline_at) return false;
+                const diff = new Date(o.payment_deadline_at).getTime() - current;
+                return diff <= 0 && diff > -1500;
+            });
+            if (justExpired) {
+                fetchOrders(true);
+            }
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [hasIncompleteItemOrders, itemOrders, fetchOrders]);
+
+    const allEntries = useMemo(() => {
+        const units = unitOrders.map((order) => ({
+            key: `unit-${order.order_id}`,
+            kind: "ac_unit",
+            order,
+            sortTime: parseDate(order.created_at)?.getTime() || 0,
+            sortId: Number(order.order_id || 0),
+        }));
+        const items = itemOrders.map((order) => ({
+            key: `item-${order.order_id}`,
+            kind: order.item_category || "material",
+            order,
+            sortTime: parseDate(order.created_at)?.getTime() || 0,
+            sortId: Number(order.order_id || 0),
+        }));
+        return [...units, ...items].sort((a, b) => {
+            if (b.sortTime !== a.sortTime) return b.sortTime - a.sortTime;
+            return b.sortId - a.sortId;
+        });
+    }, [unitOrders, itemOrders]);
+
+    const categoryCounts = useMemo(() => {
+        return {
+            all: allEntries.length,
+            ac_unit: unitOrders.length,
+            spare_part: itemOrders.filter((o) => o.item_category === "spare_part").length,
+            material: itemOrders.filter((o) => o.item_category === "material").length,
+            tool: itemOrders.filter((o) => o.item_category === "tool").length,
+        };
+    }, [allEntries.length, unitOrders.length, itemOrders]);
+
+    const categoryEntries = useMemo(() => {
+        if (activeCategory === "all") return allEntries;
+        return allEntries.filter((entry) => entry.kind === activeCategory);
+    }, [allEntries, activeCategory]);
+
     const counts = useMemo(() => {
         return {
-            all: orders.length,
-            pending_review: orders.filter((o) => o.order_status === "Pending Down Payment Review").length,
-            action_needed: orders.filter((o) =>
-                ["Pending Fulfillment Selection", "Down Payment Rejected"].includes(o.order_status)
-            ).length,
-            in_progress: orders.filter((o) =>
-                [
-                    "Awaiting Pickup",
-                    "Awaiting Delivery",
-                    "Awaiting Installation Schedule",
-                    "Installation Scheduled",
-                ].includes(o.order_status)
-            ).length,
-            completed: orders.filter((o) => o.order_status === "Completed").length,
+            all: categoryEntries.length,
+            pending_review: categoryEntries.filter((e) => getStatusBucket(e) === "pending_review").length,
+            action_needed: categoryEntries.filter((e) => getStatusBucket(e) === "action_needed").length,
+            in_progress: categoryEntries.filter((e) => getStatusBucket(e) === "in_progress").length,
+            completed: categoryEntries.filter((e) => getStatusBucket(e) === "completed").length,
+            cancelled: categoryEntries.filter((e) => getStatusBucket(e) === "cancelled").length,
         };
-    }, [orders]);
+    }, [categoryEntries]);
 
-    const filteredOrders = useMemo(() => {
-        if (activeTab === "all") return orders;
-        if (activeTab === "pending_review") {
-            return orders.filter((o) => o.order_status === "Pending Down Payment Review");
-        }
-        if (activeTab === "action_needed") {
-            return orders.filter((o) =>
-                ["Pending Fulfillment Selection", "Down Payment Rejected"].includes(o.order_status)
+    const filteredEntries = useMemo(() => {
+        if (activeTab === "all") return categoryEntries;
+        return categoryEntries.filter((entry) => getStatusBucket(entry) === activeTab);
+    }, [categoryEntries, activeTab]);
+
+    const handleCancelItemReservation = async (order) => {
+        if (!order || cancellingItem) return;
+        setCancellingItem(true);
+        try {
+            const { data } = await window.axios.patch(
+                CUSTOMER_ENDPOINTS.cancelItemOrder(order.order_id)
             );
+            addToast?.(data?.message || "Pickup reservation cancelled.", "success");
+            setCancelItemTarget(null);
+            await fetchOrders(true);
+            onDataChanged?.();
+        } catch (error) {
+            addToast?.(extractErrorMessage(error, "Unable to cancel reservation."), "error");
+        } finally {
+            setCancellingItem(false);
         }
-        if (activeTab === "in_progress") {
-            return orders.filter((o) =>
-                [
-                    "Awaiting Pickup",
-                    "Awaiting Delivery",
-                    "Awaiting Installation Schedule",
-                    "Installation Scheduled",
-                ].includes(o.order_status)
+    };
+
+    const handleSelectItemFulfillment = async (order, choice) => {
+        if (itemFulfillmentId) return;
+        setItemFulfillmentId(order.order_id);
+        try {
+            const { data } = await window.axios.post(
+                CUSTOMER_ENDPOINTS.selectItemOrderFulfillment(order.order_id),
+                { fulfillment_type: choice }
             );
+            addToast?.(data?.message || "Fulfillment updated.", "success");
+            const updatedOrder = data?.data || order;
+            await fetchOrders(true);
+            onDataChanged?.();
+
+            if (choice === "delivery_replace" && onScheduleReplacement) {
+                onScheduleReplacement(updatedOrder);
+            }
+        } catch (error) {
+            addToast?.(extractErrorMessage(error, "Unable to update fulfillment choice."), "error");
+        } finally {
+            setItemFulfillmentId(null);
         }
-        if (activeTab === "completed") {
-            return orders.filter((o) => o.order_status === "Completed");
-        }
-        return orders;
-    }, [orders, activeTab]);
+    };
 
     const getOrderDraft = (ord) => {
         const current = fulfillmentDrafts[ord.order_id] || {};
@@ -240,7 +390,7 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
                 <div>
                     <h1 className="text-xl font-extrabold text-[#10213F] m-0">My Orders</h1>
                     <p className="text-xs text-slate-500 mt-0.5">
-                        Track AC unit down payments, fulfillment choices, and installation schedules.
+                        AC units, spare parts, materials, and tools.
                     </p>
                 </div>
                 <button
@@ -254,40 +404,70 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
                 </button>
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-                {FILTER_TABS.map((t) => {
-                    const active = activeTab === t.id;
-                    const count = counts[t.id] ?? 0;
-                    const highlightAction = t.id === "action_needed" && count > 0 && !active;
-                    return (
-                        <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setActiveTab(t.id)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
-                                active
-                                    ? "bg-[#10213F] text-white border-[#10213F]"
-                                    : highlightAction
-                                    ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
-                                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                            }`}
-                        >
-                            <span>{t.label}</span>
-                            <span
-                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+            {/* Category & Status Filters */}
+            <div className="space-y-2.5">
+                <div className="inline-flex items-center gap-1 flex-wrap bg-white border border-slate-200 rounded-xl p-1">
+                    {CATEGORY_TABS.map((cat) => {
+                        const active = activeCategory === cat.id;
+                        const count = categoryCounts[cat.id] ?? 0;
+                        return (
+                            <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => setActiveCategory(cat.id)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
                                     active
-                                        ? "bg-white/20 text-white"
-                                        : highlightAction
-                                        ? "bg-amber-600 text-white"
-                                        : "bg-slate-100 text-slate-600"
+                                        ? "bg-[#2563EB] text-white"
+                                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
                                 }`}
                             >
-                                {count}
-                            </span>
-                        </button>
-                    );
-                })}
+                                <span>{cat.label}</span>
+                                <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                        active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                                    }`}
+                                >
+                                    {count}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                    {FILTER_TABS.map((t) => {
+                        const active = activeTab === t.id;
+                        const count = counts[t.id] ?? 0;
+                        const highlightAction = t.id === "action_needed" && count > 0 && !active;
+                        return (
+                            <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setActiveTab(t.id)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                                    active
+                                        ? "bg-[#10213F] text-white border-[#10213F]"
+                                        : highlightAction
+                                        ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
+                                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                }`}
+                            >
+                                <span>{t.label}</span>
+                                <span
+                                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                                        active
+                                            ? "bg-white/20 text-white"
+                                            : highlightAction
+                                            ? "bg-amber-600 text-white"
+                                            : "bg-slate-100 text-slate-600"
+                                    }`}
+                                >
+                                    {count}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
             </div>
 
             {/* Orders List */}
@@ -295,35 +475,79 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
                 <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500">
                     Loading your orders...
                 </div>
-            ) : filteredOrders.length === 0 ? (
+            ) : filteredEntries.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
                     <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
                         <Package size={20} />
                     </div>
                     <div className="space-y-1">
                         <h3 className="text-sm font-extrabold text-slate-900">
-                            {orders.length === 0 ? "No AC Unit Orders Yet" : "No orders in this filter"}
+                            {allEntries.length === 0
+                                ? "No Orders Yet"
+                                : categoryEntries.length === 0
+                                ? `No ${CATEGORY_TABS.find((c) => c.id === activeCategory)?.label || ""} Orders`
+                                : "No matching orders"}
                         </h3>
                         <p className="text-xs text-slate-500">
-                            {orders.length === 0
-                                ? "Recommended AC units from completed ocular inspections will appear here once ordered."
-                                : "Try switching to All to see all your orders."}
+                            {allEntries.length === 0
+                                ? "Orders for AC units, spare parts, materials, and tools will appear here."
+                                : categoryEntries.length === 0
+                                ? "Browse items or check another category."
+                                : "Try switching to All to see your orders."}
                         </p>
                     </div>
-                    {orders.length === 0 && onNavigate && (
-                        <button
-                            type="button"
-                            onClick={() => onNavigate("bookings")}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-                        >
-                            <span>Go to My Bookings</span>
-                            <ArrowRight size={13} />
-                        </button>
-                    )}
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                        {onNavigate && (allEntries.length === 0 || ["spare_part", "material", "tool"].includes(activeCategory)) && (
+                            <button
+                                type="button"
+                                onClick={() => onNavigate("buy_items")}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+                            >
+                                <span>Buy Items</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        )}
+                        {onNavigate && (allEntries.length === 0 || activeCategory === "ac_unit") && (
+                            <button
+                                type="button"
+                                onClick={() => onNavigate("bookings")}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                            >
+                                <span>My Bookings</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        )}
+                        {categoryEntries.length > 0 && activeTab !== "all" && (
+                            <button
+                                type="button"
+                                onClick={() => setActiveTab("all")}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                            >
+                                <span>Show All</span>
+                            </button>
+                        )}
+                    </div>
                 </div>
             ) : (
                 <div className="space-y-4">
-                    {filteredOrders.map((ord) => {
+                    {filteredEntries.map((entry) => {
+                        if (entry.kind !== "ac_unit") {
+                            return (
+                                <CustomerItemOrderCard
+                                    key={entry.key}
+                                    order={entry.order}
+                                    nowMs={nowMs}
+                                    fulfillmentSubmittingId={itemFulfillmentId}
+                                    onSettle={(ord) => setSettleItemOrder(ord)}
+                                    onSelectFulfillment={handleSelectItemFulfillment}
+                                    onOpenReceipt={(ord) => setItemReceiptOrder(ord)}
+                                    onCancelReservation={(ord) => setCancelItemTarget(ord)}
+                                    showCategoryTag={true}
+                                />
+                            );
+                        }
+
+                        const ord = entry.order;
                         const dpStatus = ord.down_payment_status || "Pending Review";
                         const isPendingDpReview =
                             ord.order_status === "Pending Down Payment Review" ||
@@ -346,7 +570,7 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
 
                         return (
                             <div
-                                key={ord.order_id}
+                                key={entry.key}
                                 className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3.5 text-xs"
                             >
                                 {/* Header Row */}
@@ -367,6 +591,9 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <span className="font-mono text-xs font-bold text-blue-600">
                                                     Order #{ord.order_id}
+                                                </span>
+                                                <span className="text-[11px] font-bold text-slate-600 bg-slate-100 border border-slate-200/80 px-2 py-0.5 rounded-md">
+                                                    AC Unit
                                                 </span>
                                                 <h2 className="text-sm font-extrabold text-slate-900 m-0">
                                                     {ord.brand} {ord.model || ""} ({ord.horsepower} HP)
@@ -793,6 +1020,31 @@ export default function MyOrders({ addToast, currentUser, onNavigate, onDataChan
                     </div>
                 </form>
             </Modal>
+
+            <ItemOrderCancelDialog
+                order={cancelItemTarget}
+                submitting={cancellingItem}
+                onConfirm={handleCancelItemReservation}
+                onClose={() => !cancellingItem && setCancelItemTarget(null)}
+            />
+
+            <ItemOrderSettleModal
+                order={settleItemOrder}
+                currentUser={currentUser}
+                gcashInfo={gcashInfo}
+                nowMs={nowMs}
+                addToast={addToast}
+                onClose={() => setSettleItemOrder(null)}
+                onSettled={async () => {
+                    await fetchOrders(true);
+                    onDataChanged?.();
+                }}
+            />
+
+            <ItemOrderReceiptModal
+                order={itemReceiptOrder}
+                onClose={() => setItemReceiptOrder(null)}
+            />
         </div>
     );
 }

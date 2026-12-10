@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { usePage, router } from "@inertiajs/react";
 import Modal from "../Components/Modal";
+import NotificationCenter from "../Components/NotificationCenter";
+import MessagesPopover from "../Components/MessagesPopover";
+import CalendarPopover from "../Components/CalendarPopover";
 import { getInitials } from "../utils/superAdmin";
 
 const Icon = ({ d, size = 18 }) => (
@@ -304,19 +307,6 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
         const next = openPanel === panel ? null : panel;
         setOpenPanel(next);
 
-        if (next === "notifications" && widgetData.unread_notifications_count > 0) {
-            try {
-                await window.axios.post("/topbar/notifications/mark-read");
-                setWidgetData((prev) => ({
-                    ...prev,
-                    unread_notifications_count: 0,
-                    notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
-                }));
-            } catch {
-                // ignore
-            }
-        }
-
         if (next === "messages" && widgetData.unread_messages_count > 0) {
             try {
                 await window.axios.post("/topbar/messages/mark-read");
@@ -327,6 +317,73 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
                 }));
             } catch {
                 // ignore
+            }
+        }
+    };
+
+    const handleMarkOneNotificationRead = async (id) => {
+        setWidgetData((prev) => {
+            const updated = prev.notifications.map((n) =>
+                n.id === id ? { ...n, unread: false } : n,
+            );
+            return {
+                ...prev,
+                notifications: updated,
+                unread_notifications_count: updated.filter((n) => n.unread).length,
+            };
+        });
+        try {
+            await window.axios.post("/topbar/notifications/mark-one-read", { id });
+        } catch {
+            // ignore transient failure
+        }
+    };
+
+    const handleMarkAllNotificationsRead = async () => {
+        setWidgetData((prev) => ({
+            ...prev,
+            unread_notifications_count: 0,
+            notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
+        }));
+        try {
+            await window.axios.post("/topbar/notifications/mark-read");
+            if (addToast) addToast("All notifications marked as read.", "success");
+        } catch {
+            if (addToast) addToast("Failed to mark notifications as read.", "error");
+        }
+    };
+
+    const handleDeleteNotification = async (id) => {
+        setWidgetData((prev) => {
+            const updated = prev.notifications.filter((n) => n.id !== id);
+            return {
+                ...prev,
+                notifications: updated,
+                unread_notifications_count: updated.filter((n) => n.unread).length,
+            };
+        });
+        try {
+            await window.axios.post("/topbar/notifications/delete", { id });
+            if (addToast) addToast("Notification removed.", "success");
+        } catch {
+            if (addToast) addToast("Failed to remove notification.", "error");
+            fetchWidgets();
+        }
+    };
+
+    const handleSendReminder = async () => {
+        try {
+            const res = await window.axios.post("/forecasting/evaluate-reminders");
+            if (addToast) {
+                addToast(res.data?.message || "Reminder scan completed.", "success");
+            }
+            fetchWidgets();
+        } catch (err) {
+            if (addToast) {
+                addToast(
+                    err?.response?.data?.message || "Failed to run reminder scan.",
+                    "error",
+                );
             }
         }
     };
@@ -664,7 +721,7 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
                     <button
                         type="button"
                         onClick={() => handleTogglePanel("notifications")}
-                        title="Notifications & Forecast Reminders"
+                        title="Notifications"
                         style={{
                             width: 36,
                             height: 36,
@@ -713,7 +770,7 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
                         <button
                             type="button"
                             onClick={() => handleTogglePanel("calendar")}
-                            title="Operations & Forecast Calendar"
+                            title="Team Schedule"
                             style={{
                                 width: 36,
                                 height: 36,
@@ -752,473 +809,70 @@ function Topbar({ collapsed, isMobile = false, onToggleSidebar, onNavigate, addT
                     POPOVER 1: EMPLOYEE MESSAGES (ENVELOPE)
                 ══════════════════════════════════════════════════════════════ */}
                 {!isCustomer && openPanel === "messages" && (
-                    <div className="absolute right-0 top-12 w-80 sm:w-96 bg-white rounded-xl shadow-lg border border-[#E2E8F0] overflow-hidden z-50">
-                        <div className="p-4 bg-[#10213F] text-white flex items-center justify-between">
-                            <div>
-                                <h3 className="text-sm font-extrabold">Staff Dispatch & Messages</h3>
-                                <p className="text-[11px] text-blue-200">Internal coordination across employee roles</p>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                                {!composing && widgetData.messages.length > 0 && (
-                                    <button
-                                        type="button"
-                                        disabled={clearingMessages}
-                                        onClick={handleClearMessages}
-                                        title="Clear all messages from your inbox"
-                                        className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
-                                    >
-                                        {clearingMessages ? "Clearing..." : "Clear Inbox"}
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    onClick={() => setComposing(!composing)}
-                                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
-                                >
-                                    <span>{composing ? "View Inbox" : "+ New Message"}</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        {composing ? (
-                            <form onSubmit={handleSendMessage} className="p-4 space-y-3 bg-slate-50 text-xs">
-                                <div>
-                                    <label className="block font-bold text-slate-700 mb-1">Recipient</label>
-                                    <select
-                                        value={msgForm.recipient_id}
-                                        onChange={(e) => setMsgForm({ ...msgForm, recipient_id: e.target.value })}
-                                        className="w-full rounded-xl border-slate-300 text-xs py-2 px-3 bg-white"
-                                    >
-                                        <option value="">All Employees (Broadcast)</option>
-                                        {widgetData.staff_recipients.map((r) => (
-                                            <option key={r.user_id} value={r.user_id}>
-                                                {r.name} ({r.role})
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-bold text-slate-700 mb-1">Subject</label>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g. Tool Checklist / Dispatch Update"
-                                        value={msgForm.subject}
-                                        onChange={(e) => setMsgForm({ ...msgForm, subject: e.target.value })}
-                                        className="w-full rounded-xl border-slate-300 text-xs py-2 px-3 bg-white"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block font-bold text-slate-700 mb-1">Message</label>
-                                    <textarea
-                                        rows={3}
-                                        required
-                                        placeholder="Write your message to the team..."
-                                        value={msgForm.body}
-                                        onChange={(e) => setMsgForm({ ...msgForm, body: e.target.value })}
-                                        className="w-full rounded-xl border-slate-300 text-xs py-2 px-3 bg-white"
-                                    />
-                                </div>
-                                <div className="flex justify-end gap-2 pt-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setComposing(false)}
-                                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 font-bold"
-                                    >
-                                        Cancel
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        disabled={sendingMsg}
-                                        className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5"
-                                    >
-                                        <Icon d={ic.send} size={13} />
-                                        <span>{sendingMsg ? "Sending..." : "Send"}</span>
-                                    </button>
-                                </div>
-                            </form>
-                        ) : (
-                            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-                                {widgetData.messages.length === 0 ? (
-                                    <div className="p-8 text-center text-xs text-slate-400">
-                                        No staff messages yet. Click <strong>+ New Message</strong> to coordinate with your team.
-                                    </div>
-                                ) : (
-                                    widgetData.messages.map((m) => (
-                                        <div
-                                            key={m.message_id}
-                                            className={`p-3.5 hover:bg-slate-50 transition text-xs space-y-1 ${
-                                                m.unread ? "bg-blue-50/40" : "bg-white"
-                                            }`}
-                                        >
-                                            <div className="flex items-center justify-between gap-2">
-                                                <div className="flex items-center gap-1.5 min-w-0">
-                                                    <span className="font-extrabold text-slate-900 truncate">
-                                                        {m.sender_name}
-                                                    </span>
-                                                    <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                                                        {m.sender_role}
-                                                    </span>
-                                                </div>
-                                                <span className="text-[10px] text-slate-400 shrink-0">{m.time_ago}</span>
-                                            </div>
-                                            <p className="text-[11px] font-bold text-blue-900">
-                                                {m.subject} <span className="font-normal text-slate-400">&rarr; {m.recipient_name}</span>
-                                            </p>
-                                            <p className="text-xs text-slate-600 leading-relaxed">{m.body}</p>
-                                        </div>
-                                    ))
-                                )}
-                            </div>
-                        )}
-                    </div>
+                    <MessagesPopover
+                        roleId={user.role_id}
+                        messages={widgetData.messages}
+                        staffRecipients={widgetData.staff_recipients}
+                        composing={composing}
+                        setComposing={setComposing}
+                        sendingMsg={sendingMsg}
+                        clearingMessages={clearingMessages}
+                        msgForm={msgForm}
+                        setMsgForm={setMsgForm}
+                        onSendMessage={handleSendMessage}
+                        onClearMessages={handleClearMessages}
+                    />
                 )}
 
                 {/* ══════════════════════════════════════════════════════════════
                     POPOVER 2: NOTIFICATIONS (BELL) - ALL USERS
                 ══════════════════════════════════════════════════════════════ */}
                 {openPanel === "notifications" && (
-                    <div className="absolute right-0 top-12 w-80 sm:w-96 bg-white rounded-xl shadow-lg border border-[#E2E8F0] overflow-hidden z-50">
-                        <div className="p-4 bg-[#10213F] text-white flex items-center justify-between">
-                            <div>
-                                <h3 className="text-sm font-extrabold">Notifications & Reminders</h3>
-                                <p className="text-[11px] text-blue-200">
-                                    {isCustomer
-                                        ? "Predictive maintenance & booking status updates"
-                                        : isHeadTech
-                                        ? "Crew license compliance, tool custody & squad dispatches"
-                                        : "Forecast alerts, license renewals & dispatch notices"}
-                                </p>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                                {isLeaderOrAdmin && (
-                                    <button
-                                        type="button"
-                                        onClick={async () => {
-                                            try {
-                                                const res = await window.axios.post("/forecasting/evaluate-reminders");
-                                                if (addToast) {
-                                                    addToast(res.data?.message || "Reminder scan completed.", "success");
-                                                }
-                                                fetchWidgets();
-                                            } catch (err) {
-                                                if (addToast) {
-                                                    addToast(
-                                                        err?.response?.data?.message || "Failed to run reminder scan.",
-                                                        "error",
-                                                    );
-                                                }
-                                            }
-                                        }}
-                                        title="Scan expiring technician certifications & due customer services"
-                                        className="px-2.5 py-1 rounded-lg bg-amber-500/90 hover:bg-amber-500 text-[10px] font-extrabold text-white transition"
-                                    >
-                                        Remind Crew
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    onClick={fetchWidgets}
-                                    className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-bold text-white transition"
-                                >
-                                    ↻ Sync
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-                            {widgetData.notifications.length === 0 ? (
-                                <div className="p-8 text-center text-xs text-slate-400">
-                                    You are all caught up! No new notifications at this time.
-                                </div>
-                            ) : (
-                                widgetData.notifications.map((n) => (
-                                    <div
-                                        key={n.id}
-                                        onClick={() => {
-                                            if (n.target_page === "open_support_chat") {
-                                                window.dispatchEvent(
-                                                    new CustomEvent(
-                                                        "open-customer-support-chat",
-                                                    ),
-                                                );
-                                            } else if (onNavigate && n.target_page) {
-                                                onNavigate(n.target_page);
-                                            }
-                                            setOpenPanel(null);
-                                        }}
-                                        className="p-3.5 hover:bg-blue-50/50 transition cursor-pointer text-xs space-y-1"
-                                    >
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span
-                                                className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase border ${
-                                                    badgeColorMap[n.badge_color] || badgeColorMap.blue
-                                                }`}
-                                            >
-                                                {n.badge}
-                                            </span>
-                                            <span className="text-[10px] text-slate-400">{n.time_ago}</span>
-                                        </div>
-                                        <h4 className="font-extrabold text-slate-900 pt-0.5">{n.title}</h4>
-                                        <p className="text-[11px] text-slate-600 leading-relaxed">{n.message}</p>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
+                    <NotificationCenter
+                        notifications={widgetData.notifications}
+                        unreadCount={widgetData.unread_notifications_count}
+                        loading={loadingWidgets}
+                        isLeaderOrAdmin={isLeaderOrAdmin}
+                        onRefresh={fetchWidgets}
+                        onSendReminder={handleSendReminder}
+                        onMarkAsRead={handleMarkOneNotificationRead}
+                        onMarkAllAsRead={handleMarkAllNotificationsRead}
+                        onDeleteNotification={handleDeleteNotification}
+                        onClickNotification={(n) => {
+                            if (n.target_page === "open_support_chat") {
+                                window.dispatchEvent(
+                                    new CustomEvent("open-customer-support-chat"),
+                                );
+                            } else if (onNavigate && n.target_page) {
+                                onNavigate(n.target_page);
+                            }
+                            setOpenPanel(null);
+                        }}
+                    />
                 )}
 
                 {/* ══════════════════════════════════════════════════════════════
-                    POPOVER 3: OPERATIONS & FORECAST CALENDAR - EMPLOYEES ONLY
+                    POPOVER 3: SCHEDULE & REMINDERS CALENDAR - EMPLOYEES ONLY
                 ══════════════════════════════════════════════════════════════ */}
                 {!isCustomer && openPanel === "calendar" && (
-                    <div className="absolute right-0 top-12 w-80 sm:w-[410px] bg-white rounded-xl shadow-lg border border-[#E2E8F0] overflow-hidden z-50">
-                        <div className="p-4 bg-[#10213F] text-white flex items-center justify-between">
-                            <div>
-                                <h3 className="text-sm font-extrabold">Operations & Forecast Calendar</h3>
-                                <p className="text-[11px] text-blue-200">
-                                    Dispatches, predictive maintenance & license expiries
-                                </p>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1))
-                                    }
-                                    className="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-white"
-                                >
-                                    <Icon d={ic.chevron_left} size={14} />
-                                </button>
-                                <span className="text-xs font-bold px-1.5 whitespace-nowrap">
-                                    {calMonth.toLocaleDateString("en-US", { month: "short", year: "numeric" })}
-                                </span>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1))
-                                    }
-                                    className="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-white"
-                                >
-                                    <Icon d={ic.chevron_right} size={14} />
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Calendar Grid */}
-                        <div className="p-3.5 bg-slate-50/70 border-b border-slate-200/70">
-                            <div className="grid grid-cols-7 text-center text-[10px] font-extrabold text-slate-400 uppercase pb-1.5">
-                                {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((d) => (
-                                    <span key={d}>{d}</span>
-                                ))}
-                            </div>
-                            <div className="grid grid-cols-7 gap-1">
-                                {calendarCells.map((cell, idx) => {
-                                    if (!cell) {
-                                        return <div key={`empty_${idx}`} className="h-8" />;
-                                    }
-                                    const isSelected = selectedDate === cell.iso;
-                                    const isToday = cell.iso === todayStr;
-                                    const isDisabledDate = cell.events.some((ev) => ev.is_disabled_date);
-                                    const hasEvents = cell.events.length > 0;
-
-                                    return (
-                                        <button
-                                            key={cell.iso}
-                                            type="button"
-                                            onClick={() => setSelectedDate(isSelected ? null : cell.iso)}
-                                            className={`h-8 rounded-lg text-xs font-semibold flex flex-col items-center justify-center relative transition ${
-                                                isSelected
-                                                    ? "bg-[#2563EB] text-white"
-                                                    : isDisabledDate
-                                                    ? "bg-amber-50 text-amber-900 border border-amber-200"
-                                                    : isToday
-                                                    ? "bg-[#EAF2FF] text-[#2563EB] border border-[#C7DDFD]"
-                                                    : hasEvents
-                                                    ? "bg-white text-[#172B4D] border border-[#C7DDFD] hover:bg-[#EAF2FF]"
-                                                    : "text-[#64748B] hover:bg-slate-200/60"
-                                            }`}
-                                        >
-                                            <span>{cell.day}</span>
-                                            {hasEvents && (
-                                                <span
-                                                    className={`w-1.5 h-1.5 rounded-full absolute bottom-1 ${
-                                                        isSelected
-                                                            ? "bg-white"
-                                                            : isDisabledDate
-                                                            ? "bg-amber-600"
-                                                            : "bg-[#2563EB]"
-                                                    }`}
-                                                />
-                                            )}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            <div className="flex items-center justify-between pt-2.5 text-[10px] text-slate-500">
-                                <span>
-                                    {selectedDate ? `Showing events for ${selectedDate}` : "Showing upcoming schedule & forecasts"}
-                                </span>
-                                {selectedDate && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedDate(null)}
-                                        className="font-bold text-blue-600 hover:underline"
-                                    >
-                                        Show All
-                                    </button>
-                                )}
-                            </div>
-
-                            {/* Manager / Super Admin: Quick Toggle Disabled Booking Date for Selected Date */}
-                            {isManagerOrAdmin && selectedDate && (() => {
-                                const selectedDateObj = new Date(selectedDate);
-                                const isSunday = selectedDateObj.getDay() === 0;
-                                const existingDisabled = (widgetData.calendar_events || []).find(
-                                    (ev) => ev.date === selectedDate && ev.is_disabled_date
-                                );
-
-                                const hasBookingsOnDate = (widgetData.calendar_events || []).some(
-                                    (ev) => ev.date === selectedDate && (ev.type === "Booking" || ev.type === "Squad Dispatch")
-                                );
-
-                                if (isSunday) {
-                                    return (
-                                        <div className="mt-2 p-2 rounded-xl bg-slate-100 text-[11px] text-slate-600 flex items-center justify-between">
-                                            <span>Sunday (Worker rest day)</span>
-                                        </div>
-                                    );
-                                }
-
-                                if (selectedDate < todayStr) {
-                                    return (
-                                        <div className="mt-2 p-2 rounded-xl bg-slate-100 text-[11px] text-slate-500">
-                                            <span>Past date (Cannot be disabled)</span>
-                                        </div>
-                                    );
-                                }
-
-                                if (existingDisabled) {
-                                    return (
-                                        <div className="mt-2 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] flex items-center justify-between gap-2">
-                                            <span className="text-amber-900 font-semibold truncate">
-                                                Closed: {existingDisabled.title.replace(/^Closed:\s*/, '')}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                disabled={submittingDisable}
-                                                onClick={() => handleToggleDisableDate(selectedDate, existingDisabled)}
-                                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shrink-0 transition cursor-pointer flex items-center gap-1 shadow-xs"
-                                                title="Undo disable and reopen this date for customer bookings"
-                                            >
-                                                <svg className="w-3 h-3 stroke-[2.5]" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
-                                                </svg>
-                                                <span>Undo Disable</span>
-                                            </button>
-                                        </div>
-                                    );
-                                }
-
-                                if (hasBookingsOnDate) {
-                                    return (
-                                        <div className="mt-2 p-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center gap-1.5">
-                                            <svg className="w-3.5 h-3.5 text-rose-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                                                <circle cx="12" cy="12" r="10" />
-                                                <line x1="12" y1="8" x2="12" y2="12" />
-                                                <line x1="12" y1="16" x2="12.01" y2="16" />
-                                            </svg>
-                                            <span className="font-medium">Active booking exists. Cannot disable.</span>
-                                        </div>
-                                    );
-                                }
-
-                                return (
-                                    <div className="mt-2 p-2 rounded-xl bg-white border border-slate-200 text-[11px] flex items-center gap-1.5">
-                                        <input
-                                            type="text"
-                                            placeholder="Reason (Required, e.g. Holiday) *"
-                                            value={disableDateReason}
-                                            onChange={(e) => setDisableDateReason(e.target.value)}
-                                            className="px-2 py-1 rounded-lg border border-slate-200 text-xs w-full focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                        />
-                                        <button
-                                            type="button"
-                                            disabled={submittingDisable || !disableDateReason.trim()}
-                                            onClick={() => handleToggleDisableDate(selectedDate)}
-                                            className={`px-2.5 py-1 rounded-lg font-bold text-[10px] shrink-0 transition flex items-center gap-1 ${
-                                                disableDateReason.trim()
-                                                    ? "bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
-                                                    : "bg-slate-200 text-slate-400 cursor-not-allowed"
-                                            }`}
-                                        >
-                                            Disable Date
-                                        </button>
-                                    </div>
-                                );
-                            })()}
-                        </div>
-
-                        {/* Calendar Events List */}
-                        <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
-                            {filteredCalendarEvents.length === 0 ? (
-                                <div className="p-6 text-center text-xs text-slate-400">
-                                    No dispatches or forecast reminders scheduled for this date.
-                                </div>
-                            ) : (
-                                filteredCalendarEvents.map((ev) => (
-                                    <div
-                                        key={ev.id}
-                                        onClick={() => {
-                                            if (onNavigate && ev.target_page) {
-                                                onNavigate(ev.target_page);
-                                                setOpenPanel(null);
-                                            }
-                                        }}
-                                        className="p-3 hover:bg-blue-50/50 transition flex items-start justify-between gap-3 text-xs"
-                                    >
-                                        <div className="space-y-0.5 min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                                <span
-                                                    className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase border ${
-                                                        badgeColorMap[ev.color] || badgeColorMap.blue
-                                                    }`}
-                                                >
-                                                    {ev.type}
-                                                </span>
-                                                <span className="font-extrabold text-slate-900 truncate">
-                                                    {ev.title}
-                                                </span>
-                                            </div>
-                                            <p className="text-[11px] text-slate-500 truncate">{ev.subtitle}</p>
-                                        </div>
-                                        <div className="text-right shrink-0 flex flex-col items-end gap-1">
-                                            <div>
-                                                <span className="text-[11px] font-bold text-slate-800 block">{ev.date}</span>
-                                                <span className="text-[10px] text-slate-400 block">{ev.time}</span>
-                                            </div>
-                                            {isManagerOrAdmin && ev.is_disabled_date && (
-                                                <button
-                                                    type="button"
-                                                    disabled={submittingDisable}
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        handleToggleDisableDate(ev.date, ev);
-                                                    }}
-                                                    className="mt-0.5 px-2 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-bold text-[10px] transition cursor-pointer flex items-center gap-1 border border-emerald-300"
-                                                    title="Undo disable and reopen date"
-                                                >
-                                                    <svg className="w-2.5 h-2.5 stroke-[2.5]" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
-                                                    </svg>
-                                                    <span>Undo Disable</span>
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
+                    <CalendarPopover
+                        roleId={user.role_id}
+                        calMonth={calMonth}
+                        setCalMonth={setCalMonth}
+                        calendarCells={calendarCells}
+                        selectedDate={selectedDate}
+                        setSelectedDate={setSelectedDate}
+                        todayStr={todayStr}
+                        calendarEvents={widgetData.calendar_events}
+                        filteredCalendarEvents={filteredCalendarEvents}
+                        isManagerOrAdmin={isManagerOrAdmin}
+                        disableDateReason={disableDateReason}
+                        setDisableDateReason={setDisableDateReason}
+                        submittingDisable={submittingDisable}
+                        onToggleDisableDate={handleToggleDisableDate}
+                        onNavigate={onNavigate}
+                        onClose={() => setOpenPanel(null)}
+                    />
                 )}
 
                 <div
