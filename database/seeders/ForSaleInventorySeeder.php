@@ -116,6 +116,18 @@ class ForSaleInventorySeeder extends Seeder
                 'selling_price' => 890.00,
                 'supplier_name' => 'PhilMetals Supply',
             ],
+            [
+                'item_name' => 'Refrigerant R32 Retail Cylinder (3 kg Portable)',
+                'sub_category' => 'Refrigerants & Chemicals',
+                'quantity_on_hand' => 2,
+                'initial_stock' => 10,
+                'reorder_level' => 5,
+                'unit' => 'cylinder',
+                'capital' => 1650.00,
+                'selling_price' => 2350.00,
+                'supplier_name' => 'Total Cool Gas Corp',
+                'status' => 'Low Stock',
+            ],
         ];
 
         // 2. FOR-SALE HAND TOOLS & HARDWARE (item_type: Tool, tool_subtype: hand, inventory_mode: sale)
@@ -186,6 +198,17 @@ class ForSaleInventorySeeder extends Seeder
                 'selling_price' => 250.00,
                 'supplier_name' => 'Metro Plumbing & HVAC',
             ],
+            [
+                'item_name' => 'Digital Pocket HVAC Air Vent Thermometer',
+                'sub_category' => 'Wrenches & Pliers',
+                'quantity_on_hand' => 12,
+                'initial_stock' => 15,
+                'reorder_level' => 3,
+                'unit' => 'pc',
+                'capital' => 380.00,
+                'selling_price' => 650.00,
+                'supplier_name' => 'HVAC Pro Tools Philippines',
+            ],
         ];
 
         // 3. FOR-SALE POWER TOOLS (On-hand ONLY, 1 record per unique registered serial_number)
@@ -243,6 +266,15 @@ class ForSaleInventorySeeder extends Seeder
                 'selling_price' => 2490.00,
                 'supplier_name' => 'HVAC Pro Tools Philippines',
                 'serials' => ['FS-LKD-901', 'FS-LKD-902'],
+            ],
+            [
+                'item_name' => 'Fieldpiece SR47 Wireless Refrigerant Charging Scale',
+                'sub_category' => 'Electronic Testing Equipment',
+                'unit' => 'unit',
+                'capital' => 11800.00,
+                'selling_price' => 15400.00,
+                'supplier_name' => 'HVAC Pro Tools Philippines',
+                'serials' => ['FS-SCL-4701', 'FS-SCL-4702'],
             ],
         ];
 
@@ -348,6 +380,16 @@ class ForSaleInventorySeeder extends Seeder
                 'supplier_name' => 'CoolParts Supply Corp',
                 'serials' => ['SP-FLT-001', 'SP-FLT-002'],
             ],
+            [
+                'item_name' => 'LG Dual Inverter Compressor Overload Protector',
+                'sub_category' => 'Sensors & Thermistors',
+                'compatible_brands' => 'LG',
+                'unit' => 'pc',
+                'capital' => 460.00,
+                'selling_price' => 850.00,
+                'supplier_name' => 'CoolParts Supply Corp',
+                'serials' => ['SP-LG-OVL-001', 'SP-LG-OVL-002'],
+            ],
         ];
 
         $orderBaseSpareParts = [
@@ -395,6 +437,17 @@ class ForSaleInventorySeeder extends Seeder
                 'selling_price' => 3150.00,
                 'supplier_name' => 'Carrier Parts PH',
             ],
+            [
+                'item_name' => 'Mitsubishi Heavy Ind. 3.0HP Inverter Outdoor Compressor Assembly',
+                'sub_category' => 'Hardware & Accessories',
+                'compatible_brands' => 'Mitsubishi, Mitsubishi Heavy Ind.',
+                'serial_number' => 'OB-SP-MH-CMP-01',
+                'expected_arrival' => now()->addDays(12)->toDateString(),
+                'unit' => 'unit',
+                'capital' => 16500.00,
+                'selling_price' => 21900.00,
+                'supplier_name' => 'Mitsubishi Heavy Industries PH',
+            ],
         ];
 
         // Upsert stacked Materials and Hand Tools
@@ -403,12 +456,13 @@ class ForSaleInventorySeeder extends Seeder
             array_map(fn ($it) => array_merge($it, ['item_type' => 'Tool', 'tool_subtype' => 'hand']), $handTools),
         ) as $item) {
             $profit = max(0, (float) $item['selling_price'] - (float) $item['capital']);
+            $itemStatus = $item['status'] ?? 'Available';
             DB::table('inventory_items')->updateOrInsert(
                 ['item_name' => $item['item_name'], 'inventory_mode' => 'sale'],
                 array_merge($item, [
                     'inventory_mode' => 'sale',
                     'profit' => round($profit, 2),
-                    'status' => 'Available',
+                    'status' => $itemStatus,
                     'managed_by' => 'Admin Assistant',
                     'is_archived' => false,
                     'created_at' => $now,
@@ -421,6 +475,8 @@ class ForSaleInventorySeeder extends Seeder
         foreach ($powerToolModels as $model) {
             $profit = round(max(0, (float) $model['selling_price'] - (float) $model['capital']), 2);
             foreach ($model['serials'] as $serial) {
+                $existing = DB::table('inventory_items')->where('serial_number', $serial)->first(['status', 'quantity_on_hand']);
+                $keepStatus = $existing && in_array($existing->status, ['Sold', 'Reserved', 'Warranty Reserved'], true);
                 DB::table('inventory_items')->updateOrInsert(
                     ['serial_number' => $serial],
                     [
@@ -430,7 +486,7 @@ class ForSaleInventorySeeder extends Seeder
                         'inventory_mode' => 'sale',
                         'sub_category' => $model['sub_category'],
                         'serial_number' => $serial,
-                        'quantity_on_hand' => 1,
+                        'quantity_on_hand' => $keepStatus ? (int) $existing->quantity_on_hand : 1,
                         'initial_stock' => 1,
                         'reorder_level' => 0,
                         'unit' => $model['unit'],
@@ -438,7 +494,7 @@ class ForSaleInventorySeeder extends Seeder
                         'profit' => $profit,
                         'selling_price' => $model['selling_price'],
                         'supplier_name' => $model['supplier_name'],
-                        'status' => 'Available',
+                        'status' => $keepStatus ? $existing->status : 'Available',
                         'managed_by' => 'Admin Assistant',
                         'is_archived' => false,
                         'created_at' => $now,
@@ -495,6 +551,8 @@ class ForSaleInventorySeeder extends Seeder
         foreach ($onHandSparePartModels as $model) {
             $profit = round(max(0, (float) $model['selling_price'] - (float) $model['capital']), 2);
             foreach ($model['serials'] as $serial) {
+                $existing = DB::table('inventory_items')->where('serial_number', $serial)->first(['status', 'quantity_on_hand']);
+                $keepStatus = $existing && in_array($existing->status, ['Sold', 'Reserved', 'Warranty Reserved'], true);
                 DB::table('inventory_items')->updateOrInsert(
                     ['serial_number' => $serial],
                     [
@@ -505,7 +563,7 @@ class ForSaleInventorySeeder extends Seeder
                         'sub_category' => $model['sub_category'],
                         'compatible_brands' => $model['compatible_brands'],
                         'serial_number' => $serial,
-                        'quantity_on_hand' => 1,
+                        'quantity_on_hand' => $keepStatus ? (int) $existing->quantity_on_hand : 1,
                         'initial_stock' => 1,
                         'reorder_level' => 0,
                         'unit' => $model['unit'],
@@ -513,7 +571,7 @@ class ForSaleInventorySeeder extends Seeder
                         'profit' => $profit,
                         'selling_price' => $model['selling_price'],
                         'supplier_name' => $model['supplier_name'],
-                        'status' => 'Available',
+                        'status' => $keepStatus ? $existing->status : 'Available',
                         'reservation_source' => null,
                         'managed_by' => 'Admin Assistant',
                         'is_archived' => false,

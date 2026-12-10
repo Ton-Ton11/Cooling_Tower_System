@@ -45,7 +45,7 @@ class RolesAndAccountsSeeder extends Seeder
                 'address' => '123 Rizal Avenue, Barangay San Nicolas, Makati City',
                 'contact_number' => '09171234567',
                 'email' => 'super.admin@coolingtower.com',
-                'password' => Hash::make('Superadmin123'),
+                'password' => Hash::make('password'),
                 'email_verified_at' => now(),
                 'created_at' => now(),
                 'updated_at' => now(),

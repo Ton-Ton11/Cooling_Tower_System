@@ -338,6 +338,35 @@ class WorkerInventorySeeder extends Seeder
                 'capital' => 5200.00,
                 'supplier_name' => 'Bosch Power Tools PH',
             ],
+            [
+                'item_name' => 'Fieldpiece JL3KH6 Wireless Job Link Diagnostic Probe Kit',
+                'folder_id' => 10,
+                'sub_category' => 'Electronic Testing Equipment',
+                'tool_subtype' => 'power',
+                'compatible_brands' => 'Inverter & Commercial HVAC System Profiling',
+                'serial_number' => 'FP-JL3K-7011',
+                'quantity_on_hand' => 1,
+                'initial_stock' => 1,
+                'reorder_level' => 0,
+                'unit' => 'kit',
+                'capital' => 26500.00,
+                'supplier_name' => 'Apex HVAC Parts Trading',
+            ],
+            [
+                'item_name' => 'Makita 18V Compact Blower DUB185',
+                'folder_id' => 11,
+                'sub_category' => 'General Power Tools',
+                'tool_subtype' => 'power',
+                'compatible_brands' => 'Condenser Coil Dusting & Blower Cleaning',
+                'serial_number' => 'MKT-BLW-9904',
+                'quantity_on_hand' => 0,
+                'initial_stock' => 1,
+                'reorder_level' => 0,
+                'unit' => 'unit',
+                'capital' => 4800.00,
+                'supplier_name' => 'Makita Industrial Makati',
+                'status' => 'Damaged',
+            ],
         ];
 
         // ══════════════════════════════════════════════════════════════
@@ -489,6 +518,19 @@ class WorkerInventorySeeder extends Seeder
                 'unit' => 'kit',
                 'capital' => 7800.00,
                 'supplier_name' => 'HVAC Pro Tools Philippines',
+            ],
+            [
+                'item_name' => 'Ridgid Heavy-Duty Pipe Wrench 14-Inch',
+                'folder_id' => 13,
+                'sub_category' => 'Wrenches & Pliers',
+                'tool_subtype' => 'hand',
+                'compatible_brands' => 'Cooling Tower Header Pipes & Heavy Couplings',
+                'quantity_on_hand' => 5,
+                'initial_stock' => 5,
+                'reorder_level' => 2,
+                'unit' => 'pcs',
+                'capital' => 2350.00,
+                'supplier_name' => 'Industrial Hardware Depot',
             ],
 
             // Cutters & Benders (Folder ID: 14)
@@ -953,6 +995,31 @@ class WorkerInventorySeeder extends Seeder
                 'capital' => 950.00,
                 'supplier_name' => 'Total Cool Gas Corp',
             ],
+            [
+                'item_name' => 'Nitrogen Pressure-Test Cylinder 40L Refill',
+                'folder_id' => 2,
+                'sub_category' => 'Refrigerants & Chemicals',
+                'compatible_brands' => 'High-Pressure Leak Testing & Brazing Purge',
+                'quantity_on_hand' => 2,
+                'initial_stock' => 10,
+                'reorder_level' => 4,
+                'unit' => 'cylinder',
+                'capital' => 1250.00,
+                'supplier_name' => 'Total Cool Gas Corp',
+                'status' => 'Low Stock',
+            ],
+            [
+                'item_name' => 'Cooling Tower Biocide & Descaling Solution (1 Gallon)',
+                'folder_id' => 2,
+                'sub_category' => 'Refrigerants & Chemicals',
+                'compatible_brands' => 'Commercial Cooling Towers & Chiller Heat Exchangers',
+                'quantity_on_hand' => 12,
+                'initial_stock' => 18,
+                'reorder_level' => 4,
+                'unit' => 'gallon',
+                'capital' => 1350.00,
+                'supplier_name' => 'ChemKleen Industrial',
+            ],
 
             // Insulation & Tapes (Folder ID: 3)
             [
@@ -1367,11 +1434,39 @@ class WorkerInventorySeeder extends Seeder
             }, $materials)
         );
 
+        $folderLookup = Schema::hasTable('inventory_folders')
+            ? DB::table('inventory_folders')
+                ->get(['id', 'field_type', 'name'])
+                ->mapWithKeys(fn ($f) => [strtolower($f->field_type . '|' . $f->name) => (int) $f->id])
+                ->all()
+            : [];
+
+        $resolveFolderId = function (string $fieldType, string $subCategory, ?int $fallback) use ($folderLookup): ?int {
+            return $folderLookup[strtolower($fieldType . '|' . $subCategory)] ?? $fallback;
+        };
+
         foreach ($allItems as $item) {
-            DB::table('inventory_items')->updateOrInsert(
-                ['item_name' => $item['item_name']],
-                $item
-            );
+            $fieldType = $item['item_type'] === 'Material'
+                ? 'materials'
+                : (($item['tool_subtype'] ?? '') === 'power' ? 'power_tools' : 'hand_tools');
+            $item['folder_id'] = $resolveFolderId($fieldType, (string) ($item['sub_category'] ?? ''), $item['folder_id'] ?? null);
+
+            if (! empty($item['serial_number'])) {
+                $existing = DB::table('inventory_items')->where('serial_number', $item['serial_number'])->first(['status', 'quantity_on_hand']);
+                if ($existing && in_array($existing->status, ['Borrowed', 'Lost/Damaged'], true) && ($item['status'] ?? 'Available') === 'Available') {
+                    $item['status'] = $existing->status;
+                    $item['quantity_on_hand'] = (int) $existing->quantity_on_hand;
+                }
+                DB::table('inventory_items')->updateOrInsert(
+                    ['serial_number' => $item['serial_number']],
+                    $item
+                );
+            } else {
+                DB::table('inventory_items')->updateOrInsert(
+                    ['item_name' => $item['item_name'], 'inventory_mode' => 'worker'],
+                    $item
+                );
+            }
         }
     }
 }
